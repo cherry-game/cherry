@@ -21,52 +21,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type PomeloBroadcast_PushType int32
-
-const (
-	PomeloBroadcast_AllUID PomeloBroadcast_PushType = 0 // all agent with uid
-	PomeloBroadcast_UID    PomeloBroadcast_PushType = 1 // uidList
-)
-
-// Enum value maps for PomeloBroadcast_PushType.
-var (
-	PomeloBroadcast_PushType_name = map[int32]string{
-		0: "AllUID",
-		1: "UID",
-	}
-	PomeloBroadcast_PushType_value = map[string]int32{
-		"AllUID": 0,
-		"UID":    1,
-	}
-)
-
-func (x PomeloBroadcast_PushType) Enum() *PomeloBroadcast_PushType {
-	p := new(PomeloBroadcast_PushType)
-	*p = x
-	return p
-}
-
-func (x PomeloBroadcast_PushType) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (PomeloBroadcast_PushType) Descriptor() protoreflect.EnumDescriptor {
-	return file_proto_proto_enumTypes[0].Descriptor()
-}
-
-func (PomeloBroadcast_PushType) Type() protoreflect.EnumType {
-	return &file_proto_proto_enumTypes[0]
-}
-
-func (x PomeloBroadcast_PushType) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use PomeloBroadcast_PushType.Descriptor instead.
-func (PomeloBroadcast_PushType) EnumDescriptor() ([]byte, []int) {
-	return file_proto_proto_rawDescGZIP(), []int{10, 0}
-}
-
 type I32 struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Value         int32                  `protobuf:"varint,1,opt,name=value,proto3" json:"value,omitempty"`
@@ -429,6 +383,7 @@ type Session struct {
 	AgentPath     string                 `protobuf:"bytes,3,opt,name=agentPath,proto3" json:"agentPath,omitempty"`                                                                 // frontend actor agent path
 	Ip            string                 `protobuf:"bytes,4,opt,name=ip,proto3" json:"ip,omitempty"`                                                                               // ip address
 	Mid           uint32                 `protobuf:"varint,5,opt,name=mid,proto3" json:"mid,omitempty"`                                                                            // message id of the message being routed; per message, not session state
+	FromNodeID    string                 `protobuf:"bytes,6,opt,name=fromNodeID,proto3" json:"fromNodeID,omitempty"`                                                               // from nodeID
 	Data          map[string]string      `protobuf:"bytes,7,rep,name=data,proto3" json:"data,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // extend data
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -497,6 +452,13 @@ func (x *Session) GetMid() uint32 {
 		return x.Mid
 	}
 	return 0
+}
+
+func (x *Session) GetFromNodeID() string {
+	if x != nil {
+		return x.FromNodeID
+	}
+	return ""
 }
 
 func (x *Session) GetData() map[string]string {
@@ -710,74 +672,6 @@ func (x *PomeloKick) GetClose() bool {
 	return false
 }
 
-type PomeloBroadcast struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	PushType      PomeloBroadcast_PushType `protobuf:"varint,1,opt,name=pushType,proto3,enum=cherryProto.PomeloBroadcast_PushType" json:"pushType,omitempty"` // broadcast push type
-	UidList       []int64                  `protobuf:"varint,2,rep,packed,name=uidList,proto3" json:"uidList,omitempty"`                                      // broadcast the uid list
-	Route         string                   `protobuf:"bytes,3,opt,name=route,proto3" json:"route,omitempty"`                                                  // push route
-	Data          []byte                   `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`                                                    // push data
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *PomeloBroadcast) Reset() {
-	*x = PomeloBroadcast{}
-	mi := &file_proto_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *PomeloBroadcast) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*PomeloBroadcast) ProtoMessage() {}
-
-func (x *PomeloBroadcast) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use PomeloBroadcast.ProtoReflect.Descriptor instead.
-func (*PomeloBroadcast) Descriptor() ([]byte, []int) {
-	return file_proto_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *PomeloBroadcast) GetPushType() PomeloBroadcast_PushType {
-	if x != nil {
-		return x.PushType
-	}
-	return PomeloBroadcast_AllUID
-}
-
-func (x *PomeloBroadcast) GetUidList() []int64 {
-	if x != nil {
-		return x.UidList
-	}
-	return nil
-}
-
-func (x *PomeloBroadcast) GetRoute() string {
-	if x != nil {
-		return x.Route
-	}
-	return ""
-}
-
-func (x *PomeloBroadcast) GetData() []byte {
-	if x != nil {
-		return x.Data
-	}
-	return nil
-}
-
 var File_proto_proto protoreflect.FileDescriptor
 
 const file_proto_proto_rawDesc = "" +
@@ -813,13 +707,16 @@ const file_proto_proto_rawDesc = "" +
 	"targetPath\x12\x1a\n" +
 	"\bfuncName\x18\x04 \x01(\tR\bfuncName\x12\x1a\n" +
 	"\bargBytes\x18\x05 \x01(\fR\bargBytes\x12.\n" +
-	"\asession\x18\x06 \x01(\v2\x14.cherryProto.SessionR\asession\"\xda\x01\n" +
+	"\asession\x18\x06 \x01(\v2\x14.cherryProto.SessionR\asession\"\xfa\x01\n" +
 	"\aSession\x12\x10\n" +
 	"\x03sid\x18\x01 \x01(\tR\x03sid\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\x03R\x03uid\x12\x1c\n" +
 	"\tagentPath\x18\x03 \x01(\tR\tagentPath\x12\x0e\n" +
 	"\x02ip\x18\x04 \x01(\tR\x02ip\x12\x10\n" +
-	"\x03mid\x18\x05 \x01(\rR\x03mid\x122\n" +
+	"\x03mid\x18\x05 \x01(\rR\x03mid\x12\x1e\n" +
+	"\n" +
+	"fromNodeID\x18\x06 \x01(\tR\n" +
+	"fromNodeID\x122\n" +
 	"\x04data\x18\a \x03(\v2\x1e.cherryProto.Session.DataEntryR\x04data\x1a7\n" +
 	"\tDataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -840,16 +737,7 @@ const file_proto_proto_rawDesc = "" +
 	"\x03sid\x18\x01 \x01(\tR\x03sid\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\x03R\x03uid\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\fR\x06reason\x12\x14\n" +
-	"\x05close\x18\x04 \x01(\bR\x05close\"\xb9\x01\n" +
-	"\x0fPomeloBroadcast\x12A\n" +
-	"\bpushType\x18\x01 \x01(\x0e2%.cherryProto.PomeloBroadcast.PushTypeR\bpushType\x12\x18\n" +
-	"\auidList\x18\x02 \x03(\x03R\auidList\x12\x14\n" +
-	"\x05route\x18\x03 \x01(\tR\x05route\x12\x12\n" +
-	"\x04data\x18\x04 \x01(\fR\x04data\"\x1f\n" +
-	"\bPushType\x12\n" +
-	"\n" +
-	"\x06AllUID\x10\x00\x12\a\n" +
-	"\x03UID\x10\x01B;Z9github.com/cherry-game/cherry/net/proto/proto;cherryProtob\x06proto3"
+	"\x05close\x18\x04 \x01(\bR\x05closeB;Z9github.com/cherry-game/cherry/net/proto/proto;cherryProtob\x06proto3"
 
 var (
 	file_proto_proto_rawDescOnce sync.Once
@@ -863,35 +751,31 @@ func file_proto_proto_rawDescGZIP() []byte {
 	return file_proto_proto_rawDescData
 }
 
-var file_proto_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_proto_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_proto_proto_goTypes = []any{
-	(PomeloBroadcast_PushType)(0), // 0: cherryProto.PomeloBroadcast.PushType
-	(*I32)(nil),                   // 1: cherryProto.I32
-	(*NodeID)(nil),                // 2: cherryProto.NodeID
-	(*Member)(nil),                // 3: cherryProto.Member
-	(*MemberList)(nil),            // 4: cherryProto.MemberList
-	(*Response)(nil),              // 5: cherryProto.Response
-	(*ClusterPacket)(nil),         // 6: cherryProto.ClusterPacket
-	(*Session)(nil),               // 7: cherryProto.Session
-	(*PomeloResponse)(nil),        // 8: cherryProto.PomeloResponse
-	(*PomeloPush)(nil),            // 9: cherryProto.PomeloPush
-	(*PomeloKick)(nil),            // 10: cherryProto.PomeloKick
-	(*PomeloBroadcast)(nil),       // 11: cherryProto.PomeloBroadcast
-	nil,                           // 12: cherryProto.Member.SettingsEntry
-	nil,                           // 13: cherryProto.Session.DataEntry
+	(*I32)(nil),            // 0: cherryProto.I32
+	(*NodeID)(nil),         // 1: cherryProto.NodeID
+	(*Member)(nil),         // 2: cherryProto.Member
+	(*MemberList)(nil),     // 3: cherryProto.MemberList
+	(*Response)(nil),       // 4: cherryProto.Response
+	(*ClusterPacket)(nil),  // 5: cherryProto.ClusterPacket
+	(*Session)(nil),        // 6: cherryProto.Session
+	(*PomeloResponse)(nil), // 7: cherryProto.PomeloResponse
+	(*PomeloPush)(nil),     // 8: cherryProto.PomeloPush
+	(*PomeloKick)(nil),     // 9: cherryProto.PomeloKick
+	nil,                    // 10: cherryProto.Member.SettingsEntry
+	nil,                    // 11: cherryProto.Session.DataEntry
 }
 var file_proto_proto_depIdxs = []int32{
-	12, // 0: cherryProto.Member.settings:type_name -> cherryProto.Member.SettingsEntry
-	3,  // 1: cherryProto.MemberList.list:type_name -> cherryProto.Member
-	7,  // 2: cherryProto.ClusterPacket.session:type_name -> cherryProto.Session
-	13, // 3: cherryProto.Session.data:type_name -> cherryProto.Session.DataEntry
-	0,  // 4: cherryProto.PomeloBroadcast.pushType:type_name -> cherryProto.PomeloBroadcast.PushType
-	5,  // [5:5] is the sub-list for method output_type
-	5,  // [5:5] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	10, // 0: cherryProto.Member.settings:type_name -> cherryProto.Member.SettingsEntry
+	2,  // 1: cherryProto.MemberList.list:type_name -> cherryProto.Member
+	6,  // 2: cherryProto.ClusterPacket.session:type_name -> cherryProto.Session
+	11, // 3: cherryProto.Session.data:type_name -> cherryProto.Session.DataEntry
+	4,  // [4:4] is the sub-list for method output_type
+	4,  // [4:4] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_proto_proto_init() }
@@ -904,14 +788,13 @@ func file_proto_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_proto_rawDesc), len(file_proto_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   13,
+			NumEnums:      0,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_proto_proto_goTypes,
 		DependencyIndexes: file_proto_proto_depIdxs,
-		EnumInfos:         file_proto_proto_enumTypes,
 		MessageInfos:      file_proto_proto_msgTypes,
 	}.Build()
 	File_proto_proto = out.File

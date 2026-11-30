@@ -35,7 +35,7 @@ type (
 		sid                  cfacade.SID          // connection identity, set once at creation
 		uid                  atomic.Int64         // bound user id: written by Bind, read from several goroutines
 		ip                   string               // connection identity, set once at creation
-		agentPath            string               // the parser actor this connection belongs to, set once at creation
+		agentPath            string               // the agent actor path of this connection, set once at creation
 		data                 *cproto.SessionData  // the connection's session key/values
 		chDie                chan struct{}        // signal writeChan to exit
 		chPending            chan *pendingMessage // push message queue
@@ -43,6 +43,7 @@ type (
 		chKick               chan []byte          // kick channel: write bytes then close within writeChan
 		lastAt               atomic.Int64         // last heartbeat unix time stamp
 		onCloseFunc          []OnCloseFunc        // on close agent
+		cmd                  *Command             // parser command config, owned by creator
 	}
 
 	// pendingMessage is a deferred message waiting to be encoded and sent.
@@ -67,7 +68,7 @@ type (
 // sid and agentPath are connection identity: they are captured here and never
 // change, so any goroutine may read them. The session key/values start empty and
 // are reached through Data.
-func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
+func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string, command *Command) *Agent {
 	agent := &Agent{
 		IApplication: app,
 		conn:         conn,
@@ -75,10 +76,11 @@ func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPat
 		ip:           cnet.GetIPV4(conn.RemoteAddr()),
 		agentPath:    agentPath,
 		chDie:        make(chan struct{}),
-		chPending:    make(chan *pendingMessage, cmd.writeBacklog),
-		chWrite:      make(chan []byte, cmd.writeBacklog),
+		chPending:    make(chan *pendingMessage, command.writeBacklog),
+		chWrite:      make(chan []byte, command.writeBacklog),
 		chKick:       make(chan []byte, 1),
 		data:         &cproto.SessionData{},
+		cmd:          command,
 	}
 
 	agent.state.Store(AgentInit)
@@ -170,12 +172,13 @@ func (a *Agent) RemoveData(key string) {
 // syncing the session to another node.
 func (a *Agent) NewSession(mid uint) *cproto.Session {
 	return &cproto.Session{
-		Sid:       a.sid,
-		Uid:       a.UID(),
-		AgentPath: a.agentPath,
-		Ip:        a.ip,
-		Data:      a.data.Clone(),
-		Mid:       uint32(mid),
+		Sid:        a.sid,
+		Uid:        a.UID(),
+		AgentPath:  a.agentPath,
+		Ip:         a.ip,
+		Mid:        uint32(mid),
+		FromNodeID: a.NodeID(),
+		Data:       a.data.Clone(),
 	}
 }
 
@@ -407,7 +410,7 @@ func (a *Agent) readChan() {
 // ensuring conn.Close, Unbind, callbacks, and channel drain all happen in
 // this single goroutine.
 func (a *Agent) writeChan() {
-	ticker := time.NewTicker(cmd.heartbeatTime)
+	ticker := time.NewTicker(a.cmd.heartbeatTime)
 	defer func() {
 		ticker.Stop()
 		a.Close()
@@ -430,7 +433,7 @@ func (a *Agent) writeChan() {
 			return
 		case <-ticker.C:
 			lastAt = a.lastAt.Load()
-			deadline = time.Now().Add(-cmd.heartbeatTime).Unix()
+			deadline = time.Now().Add(-a.cmd.heartbeatTime).Unix()
 			if lastAt < deadline {
 				if clog.PrintLevel(zapcore.DebugLevel) {
 					clog.Debugf("[sid = %s,uid = %d] Check heartbeat timeout.", a.SID(), a.UID())
@@ -464,7 +467,7 @@ func (a *Agent) write(bytes []byte) error {
 // processPacket dispatches an incoming packet to its registered handler.
 // If the packet type is unknown, it signals Close and returns.
 func (a *Agent) processPacket(packet *pomeloPacket.Packet) {
-	process, found := cmd.onPacketFuncMap[packet.Type()]
+	process, found := a.cmd.onPacketFuncMap[packet.Type()]
 	if !found {
 		if clog.PrintLevel(zapcore.DebugLevel) {
 			clog.Warnf("[sid = %s,uid = %d] Packet type not found, close connect! [packet = %+v]", a.SID(), a.UID(), packet)

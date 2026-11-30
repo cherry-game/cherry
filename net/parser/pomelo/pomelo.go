@@ -10,8 +10,7 @@ import (
 func DefaultDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message) {
 	// current node
 	if agent.NodeType() == route.NodeType() {
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), agent.SID())
-		LocalDataRoute(agent, route, msg, targetPath)
+		LocalDataRoute(agent, route, msg, agent.AgentPath())
 		return
 	}
 
