@@ -68,9 +68,10 @@ type (
 // sid and agentPath are connection identity: they are captured here and never
 // change, so any goroutine may read them. The session key/values start empty and
 // are reached through Data.
-func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string, command *Command) *Agent {
+func NewAgent(app cfacade.IApplication, command *Command, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
 	agent := &Agent{
 		IApplication: app,
+		cmd:          command,
 		conn:         conn,
 		sid:          sid,
 		ip:           cnet.GetIPV4(conn.RemoteAddr()),
@@ -80,7 +81,6 @@ func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPat
 		chWrite:      make(chan []byte, command.writeBacklog),
 		chKick:       make(chan []byte, 1),
 		data:         &cproto.SessionData{},
-		cmd:          command,
 	}
 
 	agent.state.Store(AgentInit)

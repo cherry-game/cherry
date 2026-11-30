@@ -12,20 +12,21 @@ import (
 // or inject a custom subclass via Gate.SetNewAgentFunc.
 type AgentActor struct {
 	ActorBase
-	agent *Agent
+	actorID string
+	agent   *Agent
 }
 
 // NewAgentActor creates a generic per-connection actor.
 func NewAgentActor(agent *Agent) *AgentActor {
-	return &AgentActor{agent: agent}
+	return &AgentActor{
+		actorID: agent.sid,
+		agent:   agent,
+	}
 }
 
 // AliasID returns the actor id (the connection sid).
 func (p *AgentActor) AliasID() string {
-	if p.agent == nil {
-		return ""
-	}
-	return string(p.agent.SID())
+	return p.actorID
 }
 
 // Agent returns the connection object held by this actor.

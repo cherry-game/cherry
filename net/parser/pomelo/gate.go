@@ -26,21 +26,27 @@ func NewGate(app cfacade.IApplication) *Gate {
 		panic("app is nil.")
 	}
 
-	return &Gate{
+	gate := &Gate{
 		app:        app,
 		cmd:        NewCommand(),
 		connectors: make([]cfacade.IConnector, 0),
 	}
+
+	// init command
+	gate.cmd.Init(app)
+
+	return gate
 }
 
 // Load initializes the command layer and starts all registered connectors.
-func (p *Gate) Load(app cfacade.IApplication) {
-	if len(p.connectors) < 1 {
-		panic("connectors is nil. Please call the AddConnector(...) method add IConnector.")
+func (p *Gate) Load() {
+	if p.newAgentFunc == nil {
+		panic("[Load] newAgentFunc is nil. Please call the SetNewAgentFunc(...) method add IActorHandler.")
 	}
 
-	p.app = app
-	p.cmd.Init(app)
+	if len(p.connectors) < 1 {
+		panic("[Load] connectors is nil. Please call the AddConnector(...) method add IConnector.")
+	}
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.onConnect)
@@ -75,18 +81,14 @@ func (p *Gate) SetNewAgentFunc(fn func(agent *Agent) cfacade.IActorHandler) {
 
 // onConnect creates the Agent, registers its independent actor, binds the sid and starts io.
 func (p *Gate) onConnect(conn net.Conn) {
-	sid := nuid.Next()
-	agentPath := cfacade.NewPath(p.app.NodeID(), sid) // agentPath = {nodeid}.{sid}
-	agent := NewAgent(p.app, conn, sid, agentPath, p.cmd)
+	var (
+		sid             = nuid.Next()
+		agentPath       = cfacade.NewPath(p.app.NodeID(), sid) // agentPath = {nodeid}.{sid}
+		agent           = NewAgent(p.app, p.cmd, conn, sid, agentPath)
+		newAgentHandler = p.newAgentFunc(agent)
+	)
 
-	var handler cfacade.IActorHandler
-	if p.newAgentFunc != nil {
-		handler = p.newAgentFunc(agent)
-	} else {
-		handler = NewAgentActor(agent)
-	}
-
-	if _, err := p.app.ActorSystem().CreateActor(string(sid), handler); err != nil {
+	if _, err := p.app.ActorSystem().CreateActor(string(sid), newAgentHandler); err != nil {
 		clog.Warnf("Create agent actor fail. err = %v", err)
 	}
 
