@@ -11,7 +11,7 @@ type (
 	actorTimer struct {
 		queue          // queue
 		thisActor      *Actor
-		timerInvokeMap map[uint64]func() // key:timerID,value:business callback (invokeFunc)
+		timerInvokeMap map[uint64]func() // key:timerID,value:business callback
 	}
 )
 
@@ -131,11 +131,14 @@ func (p *actorTimer) newTimerHandle(delay time.Duration, fn func(), once bool) I
 		clog.Warnf("[Timer] parameter error. delay = %+v", delay)
 		return nil
 	}
+
 	var t ITimerHandle
 	t = p.thisActor.system.timeWheel.NewTimer(delay, func() {
 		p.Push(t.ID())
 	}, once)
+
 	p.addTimerInvoke(t.ID(), fn)
+
 	return t
 }
 
@@ -143,7 +146,7 @@ func (p *actorTimer) addTimerInvoke(timerID uint64, fn func()) {
 	p.timerInvokeMap[timerID] = fn
 }
 
-func (p *actorTimer) invokeFunc(timerID uint64) {
+func (p *actorTimer) invoke(timerID uint64) {
 	fn, found := p.timerInvokeMap[timerID]
 	if !found {
 		return
@@ -151,7 +154,7 @@ func (p *actorTimer) invokeFunc(timerID uint64) {
 
 	defer func() {
 		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] Timer invoke error. [timerID = %d, err = %+v]",
+			clog.Errorf("[%s] Timer invoke panic. [timerID = %d, panic = %v]",
 				p.thisActor.Path(),
 				timerID,
 				rev,

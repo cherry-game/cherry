@@ -2,6 +2,7 @@ package cherry
 
 import (
 	cfacade "github.com/cherry-game/cherry/facade"
+	cactor "github.com/cherry-game/cherry/net/actor"
 	ccluster "github.com/cherry-game/cherry/net/cluster"
 	cdiscovery "github.com/cherry-game/cherry/net/discovery"
 	cherryDiscovery "github.com/cherry-game/cherry/net/discovery"
@@ -81,18 +82,32 @@ func (p *AppBuilder) SetDiscovery(discovery cfacade.IDiscoveryComponent) {
 	cherryDiscovery.Register(discovery)
 }
 
-func (a *AppBuilder) SetCluster(cluster cfacade.IClusterComponent) {
+func (p *AppBuilder) SetCluster(cluster cfacade.IClusterComponent) {
 	if cluster == nil {
 		return
 	}
 
-	a.cluster = cluster
+	p.cluster = cluster
 }
 
-func (a *AppBuilder) SetNetParser(netParser cfacade.INetParser) {
-	if a.Running() || netParser == nil {
+func (p *AppBuilder) SetNetParser(netParser cfacade.INetParser) {
+	if p.Running() || netParser == nil {
 		return
 	}
 
-	a.netParser = netParser
+	p.netParser = netParser
+}
+
+// SetActorOptions applies actor system options. Call it before Startup();
+// time-wheel options (tick/hint) only take effect before the system starts.
+func (p *AppBuilder) SetActorOptions(opts ...cactor.Option) {
+	if p.Running() {
+		return
+	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p.actorSystem)
+		}
+	}
 }

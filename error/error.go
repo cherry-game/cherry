@@ -81,11 +81,6 @@ var (
 	DiscoveryNotFoundNode = Error("Discovery node not found")
 )
 
-// actor
-var (
-	ActorPathError = Error("Actor path is invalid")
-)
-
 // func
 var (
 	FuncIsNil     = Error("Func is nil")

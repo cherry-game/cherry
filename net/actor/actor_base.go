@@ -8,37 +8,45 @@ type Base struct {
 	*Actor
 }
 
+// load binds the running Actor instance to Base.
+// It panics if a is nil; newActor always passes a non-nil Actor.
 func (p *Base) load(a *Actor) {
+	if a == nil {
+		panic("cherry actor: Base.load requires a non-nil Actor")
+	}
+
 	p.Actor = a
 }
 
-func (p *Base) AliasID() string {
-	return ""
+// AliasID returns the Actor ID this handler is registered under.
+// Business Actors must override it; the base implementation panics on purpose.
+func (*Base) AliasID() string {
+	panic("cherry actor: AliasID is not implemented")
 }
 
-// OnInit Actor初始化前触发该函数
+// OnInit is called once before the Actor starts processing messages.
 func (*Base) OnInit() {
 }
 
-// OnStop Actor停止前触发该函数
+// OnStop is called once before the Actor's goroutine exits.
 func (*Base) OnStop() {
 }
 
-// OnLocalReceived Actor收到Local消息时触发该函数
+// OnLocalReceived is called when a local message reaches the Actor.
 func (*Base) OnLocalReceived(_ *cfacade.Message) (next bool, invoke bool) {
 	next = true
 	invoke = false
 	return
 }
 
-// OnRemoteReceived Actor收到Remote消息时触发该函数
+// OnRemoteReceived is called when a remote message reaches the Actor.
 func (*Base) OnRemoteReceived(_ *cfacade.Message) (next bool, invoke bool) {
 	next = true
 	invoke = false
 	return
 }
 
-// OnFindChild 寻找子Actor时触发该函数.开发者可以自定义创建子Actor
+// OnFindChild resolves a child Actor for a message; handlers may create it on demand.
 func (*Base) OnFindChild(_ *cfacade.Message) (cfacade.IActor, bool) {
 	return nil, false
 }

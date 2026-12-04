@@ -9,23 +9,18 @@ import (
 	cfacade "github.com/cherry-game/cherry/facade"
 )
 
-// 回归：同节点 CallWait 必须在返回的 Message 被接收方 Recycle() 之后仍然拿到
-// 自己的响应通道。
+// Regression: same-node CallWait must use the locally saved reply channel
+// instead of re-reading Message.ChanResult on every select.
 //
-// 接收方 Actor 在另一个 goroutine 上处理完消息后会 defer Recycle()，把
-// Message.ChanResult 置 nil 并放回复用池。旧实现的 select 每次都重新读取
-// `message.ChanResult` 字段，于是存在一个窗口：字段已被置 nil，调用方却还没
-// 进入 select，调用方就会选中 nil channel，只能等 callTimeout 超时（响应丢失）；
-// 若该 Message 在此期间被池复用，调用方还会读到另一个请求的通道并收到它的响应
-// （响应串用）。
+// Historical background (pooling + refcount era): the receiver cleared
+// ChanResult and returned the message to the pool after handling it. If the
+// caller re-read that field it could select on a nil channel and time out, or
+// even pick up another request's channel. Message is GC-managed now, but the
+// rule "caller uses the local chanResult" still holds.
 //
-// 两个断言：
-//  1. 20000 次同节点 CallWait 全部返回 OK，不允许出现超时；
-//  2. 必须用 `go test -race` 运行，竞态检测器会直接报告 message.go 的
-//     `p.ChanResult = nil` 与 system.go 调用方读取该字段之间的数据竞争。
-//
-// 修复前：-race 稳定报 DATA RACE（非 race 模式下也约有 0.02%~0.05% 的调用
-// 会超时 3 秒）。修复后：两种情况都通过。
+// Two assertions:
+//  1. 20000 same-node CallWait calls all return OK, no timeouts;
+//  2. must be run with `go test -race` to ensure there is no data race.
 func TestCallWaitLocalSameNodeNoRace(t *testing.T) {
 	const iters = 20000
 
@@ -57,8 +52,9 @@ func TestCallWaitLocalSameNodeNoRace(t *testing.T) {
 
 	system.Call("callwait_test.driver", "callwait_test.sender", "run", nil)
 
-	// 修复后本用例只需几十毫秒。出现竞态时每次失败都会白等一个
-	// callTimeout(3s)，这里给足余量以便拿到精确的失败原因。
+	// After the fix this test takes tens of milliseconds. With a race each
+	// failure waits a full callTimeout(3s), so leave enough headroom to get
+	// the exact failure reason.
 	timeout := time.After(60 * time.Second)
 	select {
 	case <-sender.done:

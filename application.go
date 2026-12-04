@@ -36,7 +36,7 @@ type (
 		serializer   cfacade.ISerializer         // serializer
 		discovery    cfacade.IDiscoveryComponent // discovery component
 		cluster      cfacade.IClusterComponent   // cluster component
-		actorSystem  *cactor.Component           // actor system
+		actorSystem  *cactor.System              // actor system (also a component)
 		netParser    cfacade.INetParser          // net packet parser
 	}
 )
@@ -67,7 +67,7 @@ func NewAppNode(node cfacade.INode, isFrontend bool, mode NodeMode) *Application
 		startTime:   ctime.Now(),
 		running:     0,
 		dieChan:     make(chan bool),
-		actorSystem: cactor.New(),
+		actorSystem: cactor.NewSystem(),
 	}
 
 	return app

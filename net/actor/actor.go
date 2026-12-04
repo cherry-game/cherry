@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	cerror "github.com/cherry-game/cherry/error"
 	cutils "github.com/cherry-game/cherry/extend/utils"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
@@ -24,10 +25,6 @@ import (
 */
 
 var (
-	_nilActor = &Actor{}
-)
-
-var (
 	InitState   State = 0
 	WorkerState State = 1
 	FreeState   State = 2
@@ -38,26 +35,30 @@ type (
 	State int32
 
 	Actor struct {
-		system           *System               // actor system
-		path             *cfacade.ActorPath    // actor path
-		state            atomic.Int32          // actor state (State)
-		close            chan struct{}         // close flag
-		handler          cfacade.IActorHandler // actor handler
-		localMail        *mailbox              // local message mailbox
-		remoteMail       *mailbox              // remote message mailbox
-		event            *actorEvent           // event handle
-		timer            *actorTimer           // timer handle
-		child            *actorChild           // child actor
-		lastAt           int64                 // last process time (ms)
-		arrivalElapsed   int64                 // arrival elapsed for message
-		executionElapsed int64                 // execution elapsed for message
+		system     *System               // actor system
+		path       *cfacade.ActorPath    // actor path
+		state      atomic.Int32          // actor state (State)
+		close      chan struct{}         // close flag
+		handler    cfacade.IActorHandler // actor handler
+		localMail  *localMailBox         // local message mailbox
+		remoteMail *remoteMailBox        // remote message mailbox
+		event      *actorEvent           // event handle
+		timer      *actorTimer           // timer handle
+		child      *actorChild           // child actor
+		lastAt     atomic.Int64          // last process time (ms), read by other actors
 	}
 )
 
 func (p *Actor) run() {
-	p.onInit()
 	defer p.onStop()
 
+	p.onInit()
+	if p.State() != WorkerState {
+		return
+	}
+
+	// The message loop starts only after OnInit returns, so messages queued
+	// while the Actor is still InitState never reach a handler early.
 	for {
 		if p.loop() {
 			break
@@ -102,30 +103,37 @@ func (p *Actor) loop() bool {
 
 // processLocal pops and processes one message from the local mailbox.
 //
-// Message lifecycle: each Actor pops a message and recycles it via defer.
-// When forwarding to a child, the same pointer is shared (ref counted).
-// The last actor to Recycle() puts the message back into the pool.
+// The message is a plain heap object managed by the GC. Forwarding to a child
+// posts the same pointer; the message lives until no actor references it.
 func (p *Actor) processLocal() {
 	m := p.localMail.Pop()
 	if m == nil {
 		return
 	}
-	defer m.Recycle()
+	p.lastAt.Store(time.Now().UnixMilli())
 
-	p.lastAt = time.Now().UnixMilli()
-
+	// The handler owns these two flags:
+	//   invoke - handle the message on this Actor now
+	//   next   - let the framework continue default routing afterwards
+	// A handler may handle (invoke) and still forward (next), or consume it
+	// entirely by returning next=false.
 	next, invoke := p.handler.OnLocalReceived(m)
 	if invoke {
-		p.invokeFunc(p.localMail, p.App(), p.system.localInvokeFunc, m)
+		p.localMail.invoke(m)
 	}
 
+	// next=false: the handler already consumed or routed the message, stop here.
 	if !next {
 		return
 	}
 
+	// Default routing based on the target path:
+	//   child target + we are the child  -> this Actor is the final target
+	//   child target + we are the parent -> forward to (or create) the child
+	//   non-child target                 -> this Actor is the target
 	if m.TargetPath().IsChild() {
 		if p.path.IsChild() {
-			p.invokeFunc(p.localMail, p.App(), p.system.localInvokeFunc, m)
+			p.localMail.invoke(m)
 		} else {
 			if childActor, foundChild := p.findChildActor(m); foundChild {
 				childActor.PostLocal(m)
@@ -134,34 +142,40 @@ func (p *Actor) processLocal() {
 			}
 		}
 	} else {
-		p.invokeFunc(p.localMail, p.App(), p.system.localInvokeFunc, m)
+		p.localMail.invoke(m)
 	}
 }
 
 // processRemote pops and processes one message from the remote mailbox.
 //
-// Message lifecycle: same rules as processLocal (see above).
+// Message lifecycle: same as processLocal (see above).
 func (p *Actor) processRemote() {
 	m := p.remoteMail.Pop()
 	if m == nil {
 		return
 	}
-	defer m.Recycle()
+	p.lastAt.Store(time.Now().UnixMilli())
 
-	p.lastAt = time.Now().UnixMilli()
-
+	// Same flags as processLocal:
+	//   invoke - handle the message on this Actor now
+	//   next   - continue default routing afterwards
 	next, invoke := p.handler.OnRemoteReceived(m)
 	if invoke {
-		p.invokeFunc(p.remoteMail, p.App(), p.system.remoteInvokeFunc, m)
+		p.remoteMail.invoke(m)
 	}
 
+	// next=false: the handler already consumed or routed the message, stop here.
 	if !next {
 		return
 	}
 
+	// Default routing based on the target path:
+	//   child target + we are the child  -> this Actor is the final target
+	//   child target + we are the parent -> forward to (or create) the child
+	//   non-child target                 -> this Actor is the target
 	if m.TargetPath().IsChild() {
 		if p.path.IsChild() {
-			p.invokeFunc(p.remoteMail, p.App(), p.system.remoteInvokeFunc, m)
+			p.remoteMail.invoke(m)
 		} else {
 			if childActor, foundChild := p.findChildActor(m); foundChild {
 				childActor.PostRemote(m)
@@ -170,7 +184,7 @@ func (p *Actor) processRemote() {
 			}
 		}
 	} else {
-		p.invokeFunc(p.remoteMail, p.App(), p.system.remoteInvokeFunc, m)
+		p.remoteMail.invoke(m)
 	}
 }
 
@@ -180,8 +194,8 @@ func (p *Actor) processEvent() {
 		return
 	}
 
-	p.lastAt = time.Now().UnixMilli()
-	p.event.invokeFunc(eventData)
+	p.lastAt.Store(time.Now().UnixMilli())
+	p.event.invoke(eventData)
 }
 
 func (p *Actor) processTimer() {
@@ -190,58 +204,7 @@ func (p *Actor) processTimer() {
 		return
 	}
 
-	p.timer.invokeFunc(timerID)
-}
-
-func (p *Actor) invokeFunc(mb *mailbox, app cfacade.IApplication, fn cfacade.InvokeFunc, m *cfacade.Message) {
-	funcInfo, found := mb.funcMap[m.FuncName]
-	if !found {
-		clog.Warnf("[%s] function not found. source=%s target=%s func=%s",
-			mb.name,
-			m.Source,
-			m.Target,
-			m.FuncName,
-		)
-		return
-	}
-
-	p.arrivalElapsed = p.lastAt - m.BuildTime
-	if p.arrivalElapsed > p.system.arrivalTimeOut {
-		clog.Warnf("[%s] message arrived in %dms (limit=%dms) source=%s target=%s func=%s",
-			mb.name,
-			p.arrivalElapsed,
-			p.system.arrivalTimeOut,
-			m.Source,
-			m.Target,
-			m.FuncName,
-		)
-	}
-
-	defer func() {
-		p.executionElapsed = time.Now().UnixMilli() - p.lastAt
-		if p.executionElapsed > p.system.executionTimeout {
-			clog.Warnf("[%s] message executed in %dms (limit=%dms) source=%s target=%s func=%s",
-				mb.name,
-				p.executionElapsed,
-				p.system.executionTimeout,
-				m.Source,
-				m.Target,
-				m.FuncName,
-			)
-		}
-
-		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] invoke panic. source=%s target=%s func=%s type=%v",
-				mb.name,
-				m.Source,
-				m.Target,
-				m.FuncName,
-				funcInfo.InArgs,
-			)
-		}
-	}()
-
-	fn(app, funcInfo, m)
+	p.timer.invoke(timerID)
 }
 
 func (p *Actor) findChildActor(m *cfacade.Message) (*Actor, bool) {
@@ -269,15 +232,25 @@ func (p *Actor) findChildActor(m *cfacade.Message) (*Actor, bool) {
 	return nil, false
 }
 
+// onInit runs the handler's OnInit. A panic is recovered and marks the Actor as
+// stopped, so run skips the message loop but onStop still releases the wait group.
 func (p *Actor) onInit() {
+	defer func() {
+		if rev := recover(); rev != nil {
+			clog.Errorf("[%s] OnInit panic. err=%v", p.path, rev)
+			p.setState(StopState)
+		}
+	}()
+
 	p.handler.OnInit()
 	p.setState(WorkerState)
 }
 
 func (p *Actor) onStop() {
 	cutils.Try(func() {
-		close(p.close)
-
+		// Do not close p.close: external goroutines call Exit() with a send on
+		// it, and closing it under them would panic. The Actor is already
+		// stopping, so the buffered signal channel can simply be collected.
 		if p.path.IsParent() {
 			p.system.removeActor(p.ActorID())
 			p.child.onStop()
@@ -308,7 +281,7 @@ func (p *Actor) setState(state State) {
 }
 
 func (p *Actor) App() cfacade.IApplication {
-	return p.system.app
+	return p.system.App()
 }
 
 func (p *Actor) ActorID() string {
@@ -339,13 +312,18 @@ func (p *Actor) CallType(nodeType, actorID, funcName string, arg any) int32 {
 	return p.system.CallType(nodeType, actorID, funcName, arg)
 }
 
-// LastAt second
+// LastAt returns the last processed message time in milliseconds.
 func (p *Actor) LastAt() int64 {
-	return p.lastAt
+	return p.lastAt.Load()
 }
 
+// Exit asks the Actor to stop. It is non-blocking and idempotent: repeated
+// calls after the stop signal is already queued are ignored.
 func (p *Actor) Exit() {
-	p.close <- struct{}{}
+	select {
+	case p.close <- struct{}{}:
+	default:
+	}
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
 		clog.Debugf("[Exit] path=%s", p.path)
@@ -376,24 +354,72 @@ func (p *Actor) Timer() ITimer {
 	return p.timer
 }
 
+// canReceive reports whether the Actor may queue inbound messages.
+// InitState is accepted on purpose: a message is only enqueued here, and the
+// message loop that runs handlers starts after OnInit returns. This lets a
+// parent create a child and post to it immediately without waiting or dropping.
+func (p *Actor) canReceive() bool {
+	return p.State() != StopState
+}
+
 func (p *Actor) PostRemote(m *cfacade.Message) {
-	m.AddRef()
+	if !p.canReceive() {
+		return
+	}
+
 	p.remoteMail.Push(m)
 }
 
 func (p *Actor) PostLocal(m *cfacade.Message) {
-	m.AddRef()
+	if !p.canReceive() {
+		return
+	}
+
 	p.localMail.Push(m)
+}
+
+// receiveEvent queues a broadcast event delivered by the System.
+func (p *Actor) receiveEvent(data cfacade.IEventData) {
+	if !p.canReceive() {
+		return
+	}
+
+	p.event.Push(data)
 }
 
 func (p *Actor) PostEvent(data cfacade.IEventData) {
 	p.system.PostEvent(data)
 }
 
+func (*Actor) OnLocalInvokeError(m *cfacade.Message, err error) {
+	clog.Warnf("[OnLocalInvokeError] source=%s, target=%s, func=%s, err = %v",
+		m.Source,
+		m.Target,
+		m.FuncName,
+		err,
+	)
+}
+
+func (*Actor) OnRemoteInvokeError(m *cfacade.Message, err error) {
+	clog.Warnf("[OnRemoteInvokeError] source=%s, target=%s, func=%s, err = %v",
+		m.Source,
+		m.Target,
+		m.FuncName,
+		err,
+	)
+}
+
+func (*Actor) OnEventInvokeError(data cfacade.IEventData, err error) {
+	clog.Warnf("[OnEventInvokeError] event=%s, err = %v",
+		data.Name(),
+		err,
+	)
+}
+
 func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System) (*Actor, error) {
 	if strings.TrimSpace(actorID) == "" {
 		clog.Error("[newActor] actor id is nil.")
-		return _nilActor, ErrActorIDIsNil
+		return nil, cerror.ActorIDIsNil
 	}
 
 	thisActor := Actor{
@@ -405,17 +431,14 @@ func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System)
 		system:  c,
 		close:   make(chan struct{}, 1),
 		handler: handler,
-		lastAt:  time.Now().UnixMilli(),
 	}
 
 	// Default init state
 	thisActor.setState(InitState)
+	thisActor.lastAt.Store(time.Now().UnixMilli())
 
-	localMailbox := newMailbox(LocalName)
-	thisActor.localMail = &localMailbox
-
-	remoteMailbox := newMailbox(RemoteName)
-	thisActor.remoteMail = &remoteMailbox
+	thisActor.localMail = newLocalMailBox(&thisActor)
+	thisActor.remoteMail = newRemoteMailBox(&thisActor)
 
 	event := newEvent(&thisActor)
 	thisActor.event = &event

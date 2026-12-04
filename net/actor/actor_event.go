@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	cerror "github.com/cherry-game/cherry/error"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 )
@@ -21,10 +22,10 @@ func newEvent(thisActor *Actor) actorEvent {
 	}
 }
 
-// Register 注册事件
-// name     事件名
-// fn       接收事件处理的函数
-// uniqueID match IEventData.UniqueID()
+// Register subscribes fn to an event.
+// name     event name
+// fn       event handler
+// uniqueID matches IEventData.UniqueID()
 func (p *actorEvent) Register(name string, fn IEventFunc, uniqueID ...int64) {
 	// add event to system actor
 	p.thisActor.system.addActorEvent(p.thisActor.PathString(), name, uniqueID...)
@@ -39,8 +40,8 @@ func (p *actorEvent) Registers(names []string, fn IEventFunc, uniqueID ...int64)
 	}
 }
 
-// Unregister 注销事件
-// name 事件名
+// Unregister removes the subscription for an event.
+// name event name
 func (p *actorEvent) Unregister(name string) {
 	p.thisActor.system.removeActorEvent(p.thisActor.PathString(), name)
 	delete(p.funcMap, name)
@@ -65,29 +66,28 @@ func (p *actorEvent) Pop() cfacade.IEventData {
 	return eventData
 }
 
-func (p *actorEvent) invokeFunc(data cfacade.IEventData) {
+func (p *actorEvent) invoke(data cfacade.IEventData) {
 	funcList, found := p.funcMap[data.Name()]
 	if !found {
-		clog.Warnf("[%s] Event not found. [data = %+v]",
-			p.thisActor.Path(),
-			data,
-		)
+		p.thisActor.handler.OnEventInvokeError(data, &cerror.ActorInvokeFuncNotFoundError{FuncName: data.Name()})
 		return
 	}
 
+	for _, eventFunc := range funcList {
+		p.invokeEventFunc(eventFunc, data)
+	}
+}
+
+// invokeEventFunc isolates a single event handler so a panic in one handler does not
+// prevent the remaining handlers of the same event from running.
+func (p *actorEvent) invokeEventFunc(eventFunc IEventFunc, data cfacade.IEventData) {
 	defer func() {
 		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] Event invoke error. [data = %+v, err = %v]",
-				p.thisActor.Path(),
-				data,
-				rev,
-			)
+			p.thisActor.handler.OnEventInvokeError(data, invokePanicError(rev))
 		}
 	}()
 
-	for _, eventFunc := range funcList {
-		eventFunc(data)
-	}
+	eventFunc(data)
 }
 
 func (p *actorEvent) onStop() {
@@ -95,7 +95,6 @@ func (p *actorEvent) onStop() {
 	p.thisActor.system.removeActorEvent(p.thisActor.PathString(), p.EventNames()...)
 
 	p.funcMap = nil
-	p.queue.Destroy()
 	p.thisActor = nil
 }
 

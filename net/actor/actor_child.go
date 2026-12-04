@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	cherryCode "github.com/cherry-game/cherry/code"
+	cerror "github.com/cherry-game/cherry/error"
 	cfacade "github.com/cherry-game/cherry/facade"
 )
 
@@ -28,17 +29,16 @@ func (p *actorChild) onStop() {
 		return true
 	})
 
-	//p.childActors = nil
 	p.thisActor = nil
 }
 
 func (p *actorChild) Create(childID string, handler cfacade.IActorHandler) (cfacade.IActor, error) {
 	if p.thisActor.path.IsChild() {
-		return nil, ErrForbiddenCreateChildActor
+		return nil, cerror.ActorForbiddenCreateChild
 	}
 
 	if strings.TrimSpace(childID) == "" {
-		return nil, ErrActorIDIsNil
+		return nil, cerror.ActorIDIsNil
 	}
 
 	if thisActor, ok := p.Get(childID); ok {

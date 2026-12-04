@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ccode "github.com/cherry-game/cherry/code"
+	cerror "github.com/cherry-game/cherry/error"
 	ctimeWheel "github.com/cherry-game/cherry/extend/time_wheel"
 	cutils "github.com/cherry-game/cherry/extend/utils"
 	cfacade "github.com/cherry-game/cherry/facade"
@@ -13,16 +14,15 @@ import (
 	cproto "github.com/cherry-game/cherry/net/proto"
 )
 
-const ()
-
 type (
-	// System is the Actor system
+	// System is the Actor system. It also implements cfacade.IComponent so the
+	// Application can register and drive it like any other component.
 	System struct {
-		app              cfacade.IApplication  // application
+		cfacade.Component                         // component base: Set/App/OnBeforeStop
+		actorHandlers     []cfacade.IActorHandler // handlers registered before startup
+
 		actorMap         *sync.Map             // key:actorID, value:*actor
 		actorEventMap    *sync.Map             // map[string]map[string]int64 => key:eventName, value:map[actorPath]uniqueID
-		localInvokeFunc  cfacade.InvokeFunc    // default local func
-		remoteInvokeFunc cfacade.InvokeFunc    // default remote func
 		wg               *sync.WaitGroup       // wait group
 		callTimeout      time.Duration         // call timeout
 		arrivalTimeOut   int64                 // message arrival timeout (ms)
@@ -33,12 +33,10 @@ type (
 	}
 )
 
-func NewSystem() *System {
+func NewSystem(opts ...Option) *System {
 	system := &System{
 		actorMap:         &sync.Map{},
 		actorEventMap:    &sync.Map{},
-		localInvokeFunc:  InvokeLocalFunc,
-		remoteInvokeFunc: InvokeRemoteFunc,
 		wg:               &sync.WaitGroup{},
 		timerTick:        ctimeWheel.DefaultTick,
 		timerHint:        1024,
@@ -47,42 +45,68 @@ func NewSystem() *System {
 		executionTimeout: 100,
 	}
 
+	for _, opt := range opts {
+		opt(system)
+	}
+
 	return system
 }
 
+// Start attaches the Application and starts the system. Kept for standalone
+// use and tests; the Application drives it through Set + Init instead.
 func (p *System) Start(app cfacade.IApplication) {
-	if p.app != nil {
+	if p.App() != nil {
 		return
 	}
 
-	p.app = app
+	p.Set(app)
+	p.start()
+}
 
-	if p.timeWheel == nil {
-		p.timeWheel = ctimeWheel.NewTimeWheelWithHint(p.timerTick, p.timerHint)
+// Init implements cfacade.IComponent. The framework calls Set(app) before Init.
+func (p *System) Init() {
+	p.start()
+}
+
+func (p *System) start() {
+	if p.timeWheel != nil {
+		return
 	}
 
+	p.timeWheel = ctimeWheel.NewTimeWheelWithHint(p.timerTick, p.timerHint)
 	p.timeWheel.Start()
 }
 
+// Name implements cfacade.IComponent.
+func (p *System) Name() string {
+	return Name
+}
+
+// OnAfterInit implements cfacade.IComponent: create the actors added before startup.
+func (p *System) OnAfterInit() {
+	for _, actor := range p.actorHandlers {
+		if _, err := p.CreateActor(actor.AliasID(), actor); err != nil {
+			clog.Errorf("[OnAfterInit] create actor fail. actorID = %s, err = %v", actor.AliasID(), err)
+		}
+	}
+}
+
+// OnStop implements cfacade.IComponent.
+func (p *System) OnStop() {
+	p.Stop()
+}
+
+// Add registers actor handlers to be created during startup.
+func (p *System) Add(actors ...cfacade.IActorHandler) {
+	p.actorHandlers = append(p.actorHandlers, actors...)
+}
+
 func (p *System) NodeID() string {
-	if p.app == nil {
+	if p.App() == nil {
 		return ""
 	}
 
-	return p.app.NodeID()
-}
-
-func (p *System) SetTimerTick(d time.Duration) {
-	if d < ctimeWheel.DefaultTick {
-		d = ctimeWheel.DefaultTick
-	}
-	p.timerTick = d
-}
-
-func (p *System) SetTimerHint(n int) {
-	if n > 0 {
-		p.timerHint = n
-	}
+	return p.App().NodeID()
 }
 
 func (p *System) Stop() {
@@ -153,7 +177,7 @@ func (p *System) removeActor(actorID string) {
 // CreateActor creates a new Actor
 func (p *System) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.IActor, error) {
 	if strings.TrimSpace(id) == "" {
-		return nil, ErrActorIDIsNil
+		return nil, cerror.ActorIDIsNil
 	}
 
 	if actor, found := p.GetIActor(id); found {
@@ -171,29 +195,25 @@ func (p *System) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.
 	return thisActor, nil
 }
 
-// Call sends a remote message (no reply)
-func (p *System) Call(source, target, funcName string, arg any) int32 {
+// resolveCallTarget validates the common call arguments and resolves the
+// target path. Callers log the returned error with their own context.
+func (p *System) resolveCallTarget(target, funcName string) (*cfacade.ActorPath, error) {
 	if target == "" {
-		clog.Warnf("[Call] Target path is nil. [source = %s, target = %s, funcName = %s]",
-			source,
-			target,
-			funcName,
-		)
-		return ccode.ActorPathIsNil
+		return nil, cerror.ActorCallTargetIsNil
 	}
 
 	if len(funcName) < 1 {
-		clog.Warnf("[Call] FuncName error. [source = %s, target = %s, funcName = %s]",
-			source,
-			target,
-			funcName,
-		)
-		return ccode.ActorFuncNameError
+		return nil, cerror.ActorCallFuncNameEmpty
 	}
 
-	targetPath, err := cfacade.ToActorPath(target)
+	return cfacade.ToActorPath(target)
+}
+
+// Call sends a remote message (no reply)
+func (p *System) Call(source, target, funcName string, arg any) int32 {
+	targetPath, err := p.resolveCallTarget(target, funcName)
 	if err != nil {
-		clog.Warnf("[Call] Target path error. [source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("[Call] invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
 			target,
 			funcName,
@@ -209,8 +229,8 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 			return errCode
 		}
 
-		// PublishRemote recycles remoteMsg via defer on all paths.
-		err := p.app.Cluster().PublishRemote(targetPath.NodeID, remoteMsg)
+		// PublishRemote serializes and publishes remoteMsg.
+		err := p.App().Cluster().PublishRemote(targetPath.NodeID, remoteMsg)
 		if err != nil {
 			clog.Warnf("[Call] Publish remote fail. [source = %s, target = %s, funcName = %s, err = %v]",
 				source,
@@ -249,9 +269,9 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 		return ccode.ActorConvertPathError
 	}
 
-	targetPath, err := cfacade.ToActorPath(target)
+	targetPath, err := p.resolveCallTarget(target, funcName)
 	if err != nil {
-		clog.Warnf("[CallWait] Target path error. [source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("[CallWait] invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
 			target,
 			funcName,
@@ -269,112 +289,109 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 		return ccode.ActorSourceEqualTarget
 	}
 
-	if len(funcName) < 1 {
-		clog.Warnf("[CallWait] FuncName error. [source = %s, target = %s, funcName = %s]",
+	if targetPath.NodeID != "" && targetPath.NodeID != sourcePath.NodeID {
+		return p.callWaitCrossNode(targetPath.NodeID, source, target, funcName, arg, reply)
+	}
+
+	return p.callWaitSameNode(sourcePath, targetPath, source, target, funcName, arg, reply)
+}
+
+// callWaitCrossNode forwards a request to another node and unmarshals the reply.
+func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg, reply any) int32 {
+	remoteMsg, errCode := p.buildClusterMessage(source, target, funcName, arg)
+	if ccode.IsFail(errCode) {
+		clog.Warnf("[CallWait] Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
+		return errCode
+	}
+
+	// RequestRemote serializes remoteMsg and waits for the reply.
+	rspData, rspCode := p.App().Cluster().RequestRemote(nodeID, remoteMsg, p.callTimeout)
+	if ccode.IsFail(rspCode) {
+		return rspCode
+	}
+
+	if reply != nil {
+		if err := p.App().Serializer().Unmarshal(rspData, reply); err != nil {
+			clog.Warnf("[CallWait] Marshal reply error. [targetPath = %s, error = %s]", target, err)
+			return ccode.ActorMarshalError
+		}
+	}
+
+	return ccode.OK
+}
+
+// callWaitSameNode posts the request inside this node and waits on the reply channel.
+func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, source, target, funcName string, arg, reply any) int32 {
+	message := cfacade.GetMessage()
+	message.Source = source
+	message.Target = target
+	message.FuncName = funcName
+	message.Args = arg
+
+	chanResult := make(chan interface{}, 1) // Buffered (1)
+	message.ChanResult = chanResult         // Keep the reply channel in a local variable.
+
+	if sourcePath.ActorID == targetPath.ActorID {
+		childActor, found := p.GetChildActor(targetPath.ActorID, targetPath.ChildID)
+		if !found {
+			return ccode.ActorChildIDNotFound
+		}
+		childActor.PostRemote(message)
+	} else if !p.PostRemote(message) {
+		clog.Warnf("[CallWait] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+		return ccode.ActorInvokeRemoteError
+	}
+
+	select {
+	case result := <-chanResult:
+		return p.handleCallWaitResult(result, source, target, funcName, reply)
+	case <-time.After(p.callTimeout):
+		return ccode.ActorCallTimeout
+	}
+}
+
+// handleCallWaitResult decodes a reply delivered through the local ChanResult.
+func (p *System) handleCallWaitResult(result any, source, target, funcName string, reply any) int32 {
+	if result == nil {
+		clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
 		)
-		return ccode.ActorFuncNameError
+		return ccode.ActorInvokeResultIsNil
 	}
 
-	// Forward to remote node.
-	if targetPath.NodeID != "" && targetPath.NodeID != sourcePath.NodeID {
-		remoteMsg, errCode := p.buildClusterMessage(source, target, funcName, arg)
-		if ccode.IsFail(errCode) {
-			clog.Warnf("[CallWait] Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
-			return errCode
+	rsp, ok := result.(*cproto.Response)
+	if !ok || rsp == nil {
+		clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
+			source,
+			target,
+			funcName,
+		)
+		return ccode.ActorResponseIsError
+	}
+
+	if ccode.IsFail(rsp.Code) {
+		return rsp.Code
+	}
+
+	if reply != nil {
+		if rsp.Data == nil {
+			clog.Warnf("[CallWait] rsp.Data is nil.[source = %s, target = %s, funcName = %s]",
+				source,
+				target,
+				funcName,
+			)
 		}
 
-		// RequestRemote recycles remoteMsg via defer on all paths.
-		rspData, rspCode := p.app.Cluster().RequestRemote(targetPath.NodeID, remoteMsg, p.callTimeout)
-		if ccode.IsFail(rspCode) {
-			return rspCode
-		}
-
-		if reply != nil {
-			if err = p.app.Serializer().Unmarshal(rspData, reply); err != nil {
-				clog.Warnf("[CallWait] Marshal reply error. [targetPath = %s, error = %s]", target, err)
-				return ccode.ActorMarshalError
-			}
-		}
-
-	} else {
-		message := cfacade.GetMessage()
-		message.Source = source
-		message.Target = target
-		message.FuncName = funcName
-		message.Args = arg
-
-		chanResult := make(chan interface{}, 1) // Buffered (1)
-		message.ChanResult = chanResult         // Keep the reply channel in a local variable.
-
-		if sourcePath.ActorID == targetPath.ActorID {
-			childActor, found := p.GetChildActor(targetPath.ActorID, targetPath.ChildID)
-			if !found {
-				message.Recycle()
-				return ccode.ActorChildIDNotFound
-			}
-			childActor.PostRemote(message)
-		} else {
-			if !p.PostRemote(message) {
-				clog.Warnf("[CallWait] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
-				return ccode.ActorInvokeRemoteError
-			}
-		}
-
-		var result interface{}
-
-		select {
-		case result = <-chanResult:
-			{
-				if result == nil {
-					clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
-						source,
-						target,
-						funcName,
-					)
-					return ccode.ActorInvokeResultIsNil
-				}
-
-				rsp := result.(*cproto.Response)
-				if rsp == nil {
-					clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
-						source,
-						target,
-						funcName,
-					)
-					return ccode.ActorResponseIsError
-				}
-
-				if ccode.IsFail(rsp.Code) {
-					return rsp.Code
-				}
-
-				if reply != nil {
-					if rsp.Data == nil {
-						clog.Warnf("[CallWait] rsp.Data is nil.[source = %s, target = %s, funcName = %s, error = %s]",
-							source,
-							target,
-							funcName,
-							err,
-						)
-					}
-
-					err = p.app.Serializer().Unmarshal(rsp.Data, reply)
-					if err != nil {
-						clog.Warnf("[CallWait] Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
-							source,
-							target,
-							funcName,
-							err,
-						)
-						return ccode.ActorUnmarshalError
-					}
-				}
-			}
-		case <-time.After(p.callTimeout):
-			return ccode.ActorCallTimeout
+		if err := p.App().Serializer().Unmarshal(rsp.Data, reply); err != nil {
+			clog.Warnf("[CallWait] Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
+				source,
+				target,
+				funcName,
+				err,
+			)
+			return ccode.ActorUnmarshalError
 		}
 	}
 
@@ -412,8 +429,8 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 	remoteMsg.FuncName = funcName
 	remoteMsg.Args = argsBytes
 
-	// PublishRemoteType recycles remoteMsg via defer on all paths.
-	err := p.app.Cluster().PublishRemoteType(nodeType, remoteMsg)
+	// PublishRemoteType serializes and publishes remoteMsg.
+	err := p.App().Cluster().PublishRemoteType(nodeType, remoteMsg)
 	if err != nil {
 		clog.Warnf("[CallType] Publish remote fail. [nodeType = %s, actorID = %s, funcName = %s, error = %v]",
 			nodeType,
@@ -429,47 +446,44 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 
 // PostRemote delivers message to the remote mailbox.
 func (p *System) PostRemote(m *cfacade.Message) bool {
-	if m == nil {
-		clog.Error("Message is nil.")
-		return false
-	}
-
-	targetActor, found := p.GetActor(m.TargetPath().ActorID)
-	if !found {
-		clog.Warnf("[PostRemote] actor not found. [source = %s, target = %s -> %s]", m.Source, m.Target, m.FuncName)
-		m.Recycle()
-		return false
-	}
-
-	if targetActor.State() != WorkerState {
-		m.Recycle()
-		return false
-	}
-
-	targetActor.PostRemote(m)
-	return true
+	return p.post(m, true)
 }
 
 // PostLocal delivers message to the local mailbox.
 func (p *System) PostLocal(m *cfacade.Message) bool {
+	return p.post(m, false)
+}
+
+// post delivers m to a working target Actor's mailbox. remote selects the
+// remote mailbox instead of the local one. A rejected message is dropped and
+// left to the GC.
+func (p *System) post(m *cfacade.Message, remote bool) bool {
 	if m == nil {
 		clog.Error("Message is nil.")
 		return false
 	}
 
+	tag := "PostLocal"
+	if remote {
+		tag = "PostRemote"
+	}
+
 	targetActor, found := p.GetActor(m.TargetPath().ActorID)
 	if !found {
-		clog.Warnf("[PostLocal] actor not found. [source = %s, target = %s -> %s]", m.Source, m.Target, m.FuncName)
-		m.Recycle()
+		clog.Warnf("[%s] actor not found. [source = %s, target = %s -> %s]", tag, m.Source, m.Target, m.FuncName)
 		return false
 	}
 
 	if targetActor.State() != WorkerState {
-		m.Recycle()
 		return false
 	}
 
-	targetActor.PostLocal(m)
+	if remote {
+		targetActor.PostRemote(m)
+	} else {
+		targetActor.PostLocal(m)
+	}
+
 	return true
 }
 
@@ -497,19 +511,19 @@ func (p *System) PostEvent(data cfacade.IEventData) {
 	}
 
 	actorIDSMap.Range(func(key, value any) bool {
-		path := key.(string)
+		path, ok := key.(string)
+		if !ok {
+			return true
+		}
+
 		targetActor, found := p.GetActorWithPath(path)
 		if !found {
 			return true
 		}
 
-		if targetActor.State() != WorkerState {
-			return true
-		}
-
 		// no set unique
 		if value == nil {
-			targetActor.event.Push(data)
+			targetActor.receiveEvent(data)
 			return true
 		}
 
@@ -520,39 +534,11 @@ func (p *System) PostEvent(data cfacade.IEventData) {
 		}
 
 		if uniqueID == data.UniqueID() {
-			targetActor.event.Push(data)
+			targetActor.receiveEvent(data)
 		}
 
 		return true
 	})
-}
-
-func (p *System) SetLocalInvoke(fn cfacade.InvokeFunc) {
-	if fn != nil {
-		p.localInvokeFunc = fn
-	}
-}
-
-func (p *System) SetRemoteInvoke(fn cfacade.InvokeFunc) {
-	if fn != nil {
-		p.remoteInvokeFunc = fn
-	}
-}
-
-func (p *System) SetCallTimeout(d time.Duration) {
-	p.callTimeout = d
-}
-
-func (p *System) SetArrivalTimeout(t int64) {
-	if t > 1 {
-		p.arrivalTimeOut = t
-	}
-}
-
-func (p *System) SetExecutionTimeout(t int64) {
-	if t > 1 {
-		p.executionTimeout = t
-	}
 }
 
 func (p *System) addActorEvent(actorPath string, eventName string, uniqueID ...int64) {
@@ -585,7 +571,7 @@ func (p *System) marshalArg(arg any) ([]byte, int32) {
 	if arg == nil {
 		return nil, ccode.OK
 	}
-	bytes, err := p.app.Serializer().Marshal(arg)
+	bytes, err := p.App().Serializer().Marshal(arg)
 	if err != nil {
 		return nil, ccode.ActorMarshalError
 	}
@@ -593,8 +579,8 @@ func (p *System) marshalArg(arg any) ([]byte, int32) {
 }
 
 // buildClusterMessage creates a Message for cross-node transfer.
-// Args are serialized to []byte. The caller is responsible for recycling
-// (PublishRemote / RequestRemote recycle via defer on all paths).
+// Args are serialized to []byte. The caller passes the message to the cluster
+// publish/request helpers, which only read it.
 func (p *System) buildClusterMessage(source, target, funcName string, arg any) (*cfacade.Message, int32) {
 	argsBytes, errCode := p.marshalArg(arg)
 	if ccode.IsFail(errCode) {
