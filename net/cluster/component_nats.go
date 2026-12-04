@@ -118,7 +118,6 @@ func (p *Component) localProcess() {
 				len(natsMsg.Data),
 				err,
 			)
-			msg.Recycle()
 			return
 		}
 
@@ -143,7 +142,6 @@ func (p *Component) remoteProcess() {
 				len(natsMsg.Data),
 				err,
 			)
-			msg.Recycle()
 			return
 		}
 
@@ -173,7 +171,6 @@ func (p *Component) remoteTypeProcess() {
 				len(natsMsg.Data),
 				err,
 			)
-			msg.Recycle()
 			return
 		}
 
@@ -190,8 +187,6 @@ func (p *Component) remoteTypeProcess() {
 }
 
 func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
-	defer msg.Recycle()
-
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
 		clog.Warnf("[PublishLocal] NodeID not found in discovery. [nodeID = %s]", nodeID)
@@ -223,8 +218,6 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 }
 
 func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
-	defer msg.Recycle()
-
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
 		clog.Warnf("[PublishRemote] NodeID not found in discovery. [nodeID = %s]", nodeID)
@@ -256,8 +249,6 @@ func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 }
 
 func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) error {
-	defer msg.Recycle()
-
 	if nodeType == "" {
 		return cerror.ClusterNodeTypeIsNil
 	}
@@ -300,8 +291,6 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 }
 
 func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout ...time.Duration) ([]byte, int32) {
-	defer msg.Recycle()
-
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
 		clog.Warnf("[RequestRemote] NodeID not found in discovery. [nodeID = %s, source = %s, target = %s, funcName = %s]",

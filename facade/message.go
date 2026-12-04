@@ -1,14 +1,12 @@
 // Package cherryFacade defines the core interfaces for the Cherry framework.
 //
 // This file defines the in-process message carrier and Actor path helpers:
-//   - Message: pooled, reference-counted envelope for Actor dispatch
+//   - Message: GC-managed envelope for Actor dispatch
 //   - ActorPath: parsed {NodeID, ActorID, ChildID} triplet
 package cherryFacade
 
 import (
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	cconst "github.com/cherry-game/cherry/const"
@@ -18,17 +16,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-var (
-	messagePool = &sync.Pool{
-		New: func() interface{} {
-			return new(Message)
-		},
-	}
-)
-
 type (
 	// Message is the in-process message carrier for the Actor system.
 	// For cross-process transfer, use Marshal/Unmarshal which internally uses ClusterPacket proto.
+	//
+	// Lifetime is managed by the Go garbage collector. Callers only create a
+	// message and post it; there is no pooling and no explicit release step.
 	//
 	// Field groups:
 	//   Common: BuildTime, Source, Target, FuncName, Args
@@ -36,7 +29,6 @@ type (
 	//   Remote (Actor->Actor, set by System.Call/CallWait/CallType): ReqID, Reply, ChanResult
 	Message struct {
 		// --- Common fields ---
-		refs      int32       // reference count, see Recycle()
 		BuildTime int64       // message build time(ms)
 		Source    string      // source actor path
 		Target    string      // target actor path (node.actor or node.actor.child)
@@ -51,7 +43,7 @@ type (
 		Reply      string           // NATS reply subject (non-empty if from cross-node)
 		ChanResult chan interface{} // same-node CallWait reply channel (buffered 1)
 
-		targetPath *ActorPath // lazily cached on first TargetPath() call; cleared in Recycle()
+		targetPath *ActorPath // lazily cached on first TargetPath() call
 	}
 
 	ActorPath struct {
@@ -61,12 +53,10 @@ type (
 	}
 )
 
-// GetMessage returns a pooled Message with BuildTime set to now.
-// Caller must Recycle() when done (or the receiving Actor will do so).
+// GetMessage returns a new Message with BuildTime set to now.
+// The returned message is a plain heap object freed by the GC.
 func GetMessage() *Message {
-	msg := messagePool.Get().(*Message)
-	msg.BuildTime = time.Now().UnixMilli()
-	return msg
+	return &Message{BuildTime: time.Now().UnixMilli()}
 }
 
 // Marshal serializes Message for cross-process transfer via NATS.
@@ -123,36 +113,8 @@ func (p *Message) Clone() *Message {
 	return clone
 }
 
-// AddRef increments the reference count. Each call to PostLocal/PostRemote
-// adds a reference that will be released by the receiving actor's Recycle.
-func (p *Message) AddRef() {
-	atomic.AddInt32(&p.refs, 1)
-}
-
-// Recycle decrements the reference count and returns the Message to the pool
-// when it reaches zero. Each PostLocal/PostRemote increments refs; the receiving
-// Actor calls Recycle after processing. If delivery fails, the caller must Recycle.
-func (p *Message) Recycle() {
-	if atomic.AddInt32(&p.refs, -1) > 0 {
-		return
-	}
-
-	p.refs = 0
-	p.BuildTime = 0
-	p.Source = ""
-	p.Target = ""
-	p.FuncName = ""
-	p.Session = nil
-	p.Args = nil
-	p.ReqID = ""
-	p.Reply = ""
-	p.ChanResult = nil
-	p.targetPath = nil
-	messagePool.Put(p)
-}
-
 // TargetPath lazily parses the Target field into an ActorPath.
-// Result is cached across the message lifetime and cleared on Recycle.
+// Result is cached for the lifetime of the message.
 func (p *Message) TargetPath() *ActorPath {
 	if p.targetPath == nil {
 		p.targetPath, _ = ToActorPath(p.Target)
