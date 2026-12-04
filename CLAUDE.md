@@ -5,11 +5,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build & Test
 
 ```bash
-go build ./...           # full build
-go test ./...            # full test suite
-go test -run TestX ./net/actor/  # single test
-go test -count=1 ./net/discovery/  # no cache
+go build ./...                    # full build
+go test ./...                     # full test suite
+go test -run TestX ./net/actor/   # single test
+go test -count=1 ./net/discovery/ # no cache
+go test -race ./net/actor/        # recommended for actor concurrency changes
 ```
+
+In the f1-game workspace this module is consumed through `go.work` + `replace`; run these commands from this directory when changing the framework itself.
 
 ## Architecture
 
@@ -24,43 +27,51 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 
 ## Startup Order
 
-1. `Configure(...)` creates `Application`
-2. `AppBuilder.Startup()` auto-injects `cluster_component` + `discovery_component` in Cluster mode
-3. Register custom components
-4. `Application.Startup()` auto-registers `actor_component`
-5. If `netParser` is set, its connectors are registered as components
-6. All components run `Set → Init → OnAfterInit` in registration order
-7. If `isFrontend == true`, `netParser` must be set or `panic`
-8. Block until signal or `Shutdown()`; components stop in reverse order: `OnBeforeStop → OnStop`
+1. `Configure(...)` / `ConfigureNode(...)` returns an `AppBuilder` wrapping `Application`.
+2. `AppBuilder.Startup()`:
+   - Cluster mode: registers `cluster_component` (default NATS) and `discovery_component`.
+   - Registers `actor_component`.
+   - Registers custom components and actor handlers (`Register`, `AddActors`, `SetActorOptions`).
+   - Calls `Application.Startup()`.
+3. `Application.Startup()`:
+   - Registers the parser's connectors as components when `netParser` is set.
+   - Runs `Set → Init → OnAfterInit` for every component in registration order.
+   - Frontend without a parser panics; otherwise `netParser.Load(app)` assembles connectors, sessions and agent Actors.
+   - Blocks until a signal or `Shutdown()`.
+4. Shutdown: `OnShutdown` callbacks run first, then components in reverse registration order through `OnBeforeStop`, then `OnStop`.
 
 ## Key Conventions
 
 - Actor path format: `{nodeID}.{actorID}` or `{nodeID}.{actorID}.{childID}`
-- Component `Name()` must be globally unique within an Application
-- `Application.Register()` only works before startup
-- `actor_component` is registered automatically — never register it manually
-- `Cluster` mode auto-registers `cluster_component` and `discovery_component`
+- Component `Name()` must be globally unique; `Application.Register()` is ignored after startup, and duplicate names log an error and are skipped
+- `actor_component`, `cluster_component` and `discovery_component` are registered automatically — never register them manually
 - `Application.Startup()` blocks until shutdown, not "init and return"
-- `Message` uses an object pool; receiver recycles on success, caller must `Recycle()` on delivery failure
+- `Message` is a plain GC-managed object: `GetMessage()` → fill fields → `PostLocal/PostRemote`. No pooling or explicit release. Use `Clone()` when delivering one message to multiple targets
+- Actor hooks `OnLocalReceived` / `OnRemoteReceived` return `(next, invoke)`:
+  - `invoke=true` handles the message on this Actor now
+  - `next=true` lets the framework continue default routing afterwards (child forwarding / target invoke)
+  - `(false, false)` consumes the message and leaves routing to the handler
+- Messages posted while an Actor is still `InitState` are queued; the message loop starts only after `OnInit` returns
 - Child Actors can only be created by parent Actors; children cannot create further children
 - `sync.Map` zero value is usable — no explicit initialization needed (see `net/discovery/`)
 
 ## Module Reference
 
-- **facade/** — framework contracts (`IApplication`, `IComponent`, `IActorSystem`, `IDiscovery`, `ICluster`, `INetParser`, `ISerializer`, `Message`, `ActorPath`). Define interfaces here first, then implement.
-- **net/actor/** — execution kernel. `CreateActor()` starts a goroutine. `Call()` / `CallWait()` dispatch locally or via Cluster. Default timeouts: `callTimeout=3s`, `arrivalTimeOut=100ms`, `executionTimeout=100ms` (`./net/actor/system.go:30`).
-- **net/cluster/** — wraps discovery + NATS for cross-node message routing (`PublishLocal`, `PublishRemote`, `RequestRemote`).
-- **net/nats/** — NATS connection pool + per-connection state (`Connect.options`, `waiters`, `subs`). `RequestSync()` uses reply subject per connection, not global. Disconnect clears all waiters.
-- **net/discovery/** — node discovery with 3 backends: `default` (profile file), `nats` (master/worker heartbeat), `etcd` (separate repo). `ComponentDefault` is a composable base class with `memberMap` + listeners.
+- **facade/** — framework contracts (`IApplication`, `IComponent`, `IActorSystem`, `IActorHandler`, `IEventData`, `IDiscovery`, `ICluster`, `INetParser`, `ISerializer`, `Message`, `ActorPath`). Define interfaces here first, then implement.
+- **net/actor/** — execution kernel. `CreateActor()` starts a goroutine; `Call()` / `CallWait()` dispatch locally or via Cluster. Defaults live in `NewSystem()`: `callTimeout=3s`, `arrivalTimeOut=100ms`, `executionTimeout=100ms`. Tune with `NewSystem(opts ...Option)` or `AppBuilder.SetActorOptions(...)` (`WithCallTimeout`, `WithArrivalTimeout`, `WithExecutionTimeout`, `WithTimerTick`, `WithTimerHint`).
+- **net/cluster/** — wraps discovery + NATS for cross-node routing: `PublishLocal`, `PublishRemote`, `PublishRemoteType`, `RequestRemote`, `RequestSync`, `RequestReply`, `RawPublish`, `RawRequest`. Subjects are `cherry-{prefix}.{local|remote|remoteType|reply}.{nodeType}.{nodeID}`; the prefix comes from `cluster.nats.prefix` (default `node`).
+- **net/nats/** — `Connect` wrapper with per-connect state (`waiters`, `subs`, reply subject), reconnect/auth/timeout options and optional stats. `RequestSync()` uses a reply subject per connection, not a global one; disconnect clears all waiters. Pools `nats.Msg` and `time.Timer`.
+- **net/discovery/** — node discovery. `default` reads the profile file; `nats` uses master/worker heartbeats with a cancellable context for background goroutines; `etcd` is a stub pointing to the separate `components/etcd` repository. `ComponentDefault` is a reusable base with `memberMap` and add/update/remove listeners.
 - **net/parser/** — frontend access layer. Not just codec — it assembles connectors, creates sessions and agent Actors. `pomelo/` and `simple/` implementations.
-- **profile/** — config loader with package-level global state. `GetDuration()` returns raw `time.Duration` (no unit — caller multiplies). Include files merged with main config override.
+- **net/serializer/** — `Protobuf` (Application default) and `JSON`.
+- **profile/** — config loader with package-level global state. `Init` merges include files first, then the main config (main keys win). `GetDuration` is a `(*Config)` method returning a raw `time.Duration`; callers multiply by the intended unit.
 
 ## Global State (package-level singletons)
 
-- `profile/` — `profilePath`, `jsonConfig`, `env`, `debug`, `printLevel`
-- `net/nats/` — `connectPool`, `roundIndex`
+- `profile/` — `cfg` (profilePath, profileName, jsonConfig, env, debug, printLevel)
+- `net/nats/` — `_natsMsgPool`, `_timerPool`, `atomicReqID`
 - `logger/` — `DefaultLogger`
-- `net/discovery/` — `discoveryMap` (component registry)
+- `net/discovery/` — `discoveryMap` (discovery component registry)
 
 Multiple Application instances in one process will conflict on these.
 
@@ -68,16 +79,19 @@ Multiple Application instances in one process will conflict on these.
 
 - `isFrontend == true` without a parser → `panic` at startup
 - `INetParser`'s real job is assembling connectors and loading agent Actors, not just encode/decode
-- Thread-safe assumptions: Actor handlers are serial; shared state across Actors needs explicit synchronization
-- `net/nats/` reply subject is per-connection, not global. `RequestSync()` timeout leaves late-arriving replies discarded.
-- `net/discovery/` nats mode relies on background goroutines for heartbeat; memory leaks if `ctx` is not cancelled on shutdown.
-- Child Actor lifecycle is tied to parent — a stuck child blocks parent shutdown.
+- Actor handlers are serial per Actor; shared state across Actors needs explicit synchronization
+- `Message` is not pooled and not reused; do not mutate it after posting unless you `Clone()` it first
+- `Target` must be a valid `node.actor[.child]` path — `Message.TargetPath()` returns nil for malformed paths
+- `net/nats/` reply subject is per-connection, not global. `RequestSync()` timeout leaves late-arriving replies discarded
+- `net/discovery/` nats mode relies on background goroutines; they are stopped through the component's context on shutdown
+- Child Actor lifecycle is tied to the parent, which calls `Exit()` (non-blocking) on shutdown; `System.Stop()` waits for every Actor goroutine, so a stuck child handler blocks process shutdown
 
 ## Cross-Module Checks
 
 - Change `application.go` → check `./cherry.go`, `./facade/application.go`
 - Change `facade/*` → check corresponding implementation directories
 - Change `net/actor/*` → check `./facade/actor.go`, `./net/cluster/`, `./code/`, `./error/`
+- Change `facade/message.go` → check `./net/actor/`, `./net/cluster/`, `./net/parser/`
 - Change `net/discovery/*` → check `./profile/`, `./net/nats/`, `./facade/cluster.go`
 - Change `net/cluster/*` → check `./net/nats/`, `./net/discovery/`
 - Change `net/nats/*` → check `./net/cluster/`, `./net/discovery/`

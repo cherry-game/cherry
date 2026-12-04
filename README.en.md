@@ -151,8 +151,6 @@ Two protocol formats:
 
 ### Message & Serialization
 
-Zero-allocation message passing with object pooling:
-
 ```go
 msg := cherryFacade.GetMessage()
 msg.Source = "game-1.player-100"
@@ -161,7 +159,6 @@ msg.FuncName = "enter"
 msg.Args = myPayload
 ```
 
-- `sync.Pool` based message pool with reference counting
 - **Protobuf** (default) and **JSON** serializers
 - In-process messages skip serialization; cross-node messages auto-marshal via `ClusterPacket`
 

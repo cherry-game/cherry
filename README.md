@@ -152,8 +152,6 @@ discovery.OnRemoveMember(func(m IMember) {
 
 ### 消息 & 序列化
 
-基于对象池的零分配消息传递：
-
 ```go
 msg := cherryFacade.GetMessage()
 msg.Source = "game-1.player-100"
@@ -162,7 +160,6 @@ msg.FuncName = "enter"
 msg.Args = myPayload
 ```
 
-- `sync.Pool` 消息池 + 引用计数，减少 GC 压力
 - 默认 **Protobuf** 序列化，同时支持 **JSON**
 - 同进程消息免序列化直传；跨节点消息通过 `ClusterPacket` 自动编解码
 

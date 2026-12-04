@@ -6,12 +6,12 @@ import (
 	"time"
 )
 
-// bucketNum 复刻 Go map 的 B 计算（负载因子 6.5 = 13/2），返回桶数。
+// bucketNum mirrors Go map's B computation (load factor 6.5 = 13/2) and returns the bucket count.
 func bucketNum(hint int) uint64 {
 	if hint <= 8 {
 		return 1
 	}
-	// loadFactorNum=13, loadFactorDen=2：hint <= (bucketShift(B)*13)/2
+	// loadFactorNum=13, loadFactorDen=2: hint <= (bucketShift(B)*13)/2
 	b := uint64(1) // 2^B
 	for uint64(hint) > (b*13)/2 {
 		b <<= 1
@@ -19,9 +19,9 @@ func bucketNum(hint int) uint64 {
 	return b
 }
 
-// TestSetTimerHint_MapPrealloc 实测不同 hint 下 nodeMap 的预分配内存。
-// 对应 master 节点 SetTimerHint(1<<21) 的场景。
-func TestSetTimerHint_MapPrealloc(t *testing.T) {
+// TestWithTimerHint_MapPrealloc measures nodeMap pre-allocation memory for different hints.
+// Mirrors the master node's WithTimerHint(1<<21) scenario.
+func TestWithTimerHint_MapPrealloc(t *testing.T) {
 	for _, hint := range []int{0, 1 << 10, 1 << 16, 1 << 20, 1 << 21} {
 		runtime.GC()
 		var before runtime.MemStats
@@ -31,7 +31,7 @@ func TestSetTimerHint_MapPrealloc(t *testing.T) {
 		_ = tw
 
 		var after runtime.MemStats
-		runtime.ReadMemStats(&after) // 不 GC，立即读取
+		runtime.ReadMemStats(&after) // read immediately without GC
 
 		delta := int64(after.HeapAlloc) - int64(before.HeapAlloc)
 		t.Logf("hint=%-8d nodeMap HeapAlloc delta=%d KB (~%d MB), Buckets=%d",
@@ -39,9 +39,10 @@ func TestSetTimerHint_MapPrealloc(t *testing.T) {
 	}
 }
 
-// TestRecurringTimer_MemStable 模拟 timer_actor 负载：
-// 1000 个 recurring 定时器（延迟 50ms~1049ms），长时间运行，采样 HeapAlloc 与 ActiveCount。
-// 若有节点级泄漏，ActiveCount 会持续增长、HeapAlloc 线性爬升。
+// TestRecurringTimer_MemStable simulates timer_actor load:
+// 1000 recurring timers (50ms-1049ms delays) running for a long time while
+// sampling HeapAlloc and ActiveCount. A node-level leak would show as a
+// steadily growing ActiveCount and a linearly climbing HeapAlloc.
 func TestRecurringTimer_MemStable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skip long-run mem probe in -short mode")
@@ -83,11 +84,12 @@ func TestRecurringTimer_MemStable(t *testing.T) {
 	}
 }
 
-// TestOnceTimer_MemReleased 验证大量一次性定时器全部触发完成后内存能释放：
-// 触发完成后 ActiveCount 归零（无残留 nodeMap 条目）；释放句柄后 GC，
-// node 空壳应被回收，HeapAlloc 不增长。
-// 回归：reset 曾保留链表指针，被句柄持有的已完成 node 会通过残留 next/prev
-// 拖住同批其他 node 不 GC。
+// TestOnceTimer_MemReleased verifies memory is released after a large batch of
+// one-shot timers has fired:
+// ActiveCount drops to zero (no leftover nodeMap entries); after the handles
+// are released, GC should reclaim the empty nodes and HeapAlloc should not grow.
+// Regression: reset used to keep the list pointers, so a completed node still
+// held by a handle kept its whole batch alive via stale next/prev pointers.
 func TestOnceTimer_MemReleased(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skip long-run mem probe in -short mode")
@@ -104,7 +106,8 @@ func TestOnceTimer_MemReleased(t *testing.T) {
 		handles = append(handles, tw.AddTimer(delay, func() {}, true))
 	}
 
-	// 等待全部触发完成（触发即 reset + ActiveCount--，无需等 removeCmd）。
+	// Wait until every timer has fired (firing resets the node and decrements
+	// ActiveCount; there is no need to wait for removeCmd).
 	deadline := time.Now().Add(60 * time.Second)
 	for tw.ActiveCount() != 0 {
 		if time.Now().After(deadline) {
@@ -113,12 +116,12 @@ func TestOnceTimer_MemReleased(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// 句柄仍持有 node 空壳时的基线。
+	// Baseline while the handles still hold the empty nodes.
 	runtime.GC()
 	var held runtime.MemStats
 	runtime.ReadMemStats(&held)
 
-	// 释放句柄，node 空壳失去引用，再次 GC。
+	// Release the handles so the empty nodes lose their references, then GC again.
 	for i := range handles {
 		handles[i] = nil
 	}
