@@ -216,12 +216,18 @@ func (a *Application) Startup() {
 		a.netParser.Load(a)
 	}
 
+	// set application is running
+	atomic.AddInt32(&a.running, 1)
+
+	// execute OnRunning()
+	for _, c := range a.components {
+		clog.Infof("[component = %s] -> OnRunning().", c.Name())
+		c.OnRunning()
+	}
+
 	clog.Info("-------------------------------------------------")
 	clog.Infof("[spend time = %dms] application is running.", a.startTime.NowDiffMillisecond())
 	clog.Info("-------------------------------------------------")
-
-	// set application is running
-	atomic.AddInt32(&a.running, 1)
 
 	sg := make(chan os.Signal, 1)
 	signal.Notify(sg, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM)

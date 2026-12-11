@@ -14,8 +14,8 @@ IDiscovery (业务接口)
 | 模式 | Mode 值 | 适用场景 |
 |------|---------|---------|
 | `default` | 读取 profile 配置 | 单进程开发/测试 |
-| `nats` | NATS 主从发现 | 多节点生产环境 |
-| `etcd` | etcd lease + watch | 多节点生产环境，依赖 etcd |
+| `nats` | NATS 主从发现 | 小规模多节点；单 master，无选举/故障转移 |
+| `etcd` | etcd lease + watch | 需要分布式一致性/较大规模，依赖 etcd |
 
 ## Install
 
@@ -106,6 +106,10 @@ worker 向 master 注册并定期发送心跳。
 5. Worker 退出 → NATS Publish remove → 所有节点移除该成员
 ```
 
+> 设计前提：NATS 稳定、客户端连接不中断。NATS core 为 at-most-once，断线/重连期间的事件不会重放；对一致性要求更高时请使用 etcd 模式。
+>
+> worker 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿回完整成员表；运行期仍受 NATS at-most-once 约束，丢失的 remove 事件不会重放。优雅下线会先广播 remove。
+
 NATS subject 格式：`cherry.<prefix>.discovery.<masterID>.<type>`
 
 | Type | 方向 | 说明 |
@@ -114,7 +118,7 @@ NATS subject 格式：`cherry.<prefix>.discovery.<masterID>.<type>`
 | add | Master→Worker | 新成员广播 |
 | update | 双向 | Settings 变更广播 |
 | remove | 双向 | 成员移除广播 |
-| heartbeat | Worker→Master | 心跳，Master 更新 LastAt 或回复 registerRequired 触发重新注册 |
+| heartbeat | Worker→Master | 心跳，Master 更新 lastAtMap（心跳时间）或回复 registerRequired 触发重新注册 |
 
 ## 业务层 API (IDiscovery)
 
@@ -143,6 +147,10 @@ discovery.OnRemoveMember(func(member IMember) {
     // 节点离开
 })
 ```
+
+> 所有查询接口返回的是内部**不可变成员**的只读视图（不加锁、不拷贝）。成员更新时会生成新对象并替换旧条目；请勿修改返回的 member 及其 `Settings` map，否则会破坏其他读协程看到的数据。
+>
+> listener 回调在锁外执行，事件可能在后续变更之后才被观察到（例如 remove 通知与重新注册的 add 通知交错）。把事件当作提示；需要权威状态时重新调用 `GetMember`。
 
 ## 实现自定义后端
 
@@ -177,10 +185,14 @@ func (m *MyDiscovery) Init() {
 }
 
 func (m *MyDiscovery) UpdateSetting(key, value string) {
-    m.thisMember.UpdateSetting(key, value)
+    // 成员不可原地修改：先复制出 updated，修改副本，再替换存储项并广播。
+    // updated := clone(m.thisMember); updated.UpdateSetting(key, value)
+    // m.thisMember = updated
     // 通过传输层广播变更...
 }
 ```
+
+> `ComponentDefault` 只负责 `memberMap` 与 listener 的并发安全。自定义后端同样要遵守不可变约定：不要原地修改已发布或已存入 memberMap 的成员；更新时生成副本并替换。序列化前请 clone（protobuf Marshal 会修改消息内部状态）；自己维护的 `thisMember` 指针要用锁或原子指针保护读写。
 
 注册：
 
@@ -204,6 +216,13 @@ func init() {
 |------|------|--------|------|
 | prefix | string | "node" | NATS subject 前缀 |
 | master_node_id | string | - | master 节点 ID（必须与运行的 master 节点 node_id 一致） |
+
+### 节点 settings（node.__settings__，nats 模式）
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| cluster_heartbeat_interval | int（秒） | 1 | worker 心跳间隔；会自动约束为 `timeout >= 3 × interval` |
+| cluster_heartbeat_timeout | int（秒） | 3 | master 判定节点超时的时长 |
 
 ### cluster.etcd (etcd 模式，独立仓库)
 

@@ -6,6 +6,7 @@ import (
 
 	cerr "github.com/cherry-game/cherry/error"
 	cslice "github.com/cherry-game/cherry/extend/slice"
+	cutils "github.com/cherry-game/cherry/extend/utils"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	cproto "github.com/cherry-game/cherry/net/proto"
@@ -23,17 +24,26 @@ const (
 // ComponentDefault is a file-based discovery implementation for development/testing.
 // It reads node information directly from the profile configuration file (profile.json->node).
 //
-// Fields:
-//   - memberMap: stores all known cluster members keyed by nodeID (sync.Map for concurrent access)
-//   - onAddListener: callbacks invoked when a new member is added via AddMember()
-//   - onUpdateListener: callbacks invoked when an existing member is updated via UpdateMember()
-//   - onRemoveListener: callbacks invoked when a member is removed via RemoveMember()
+// Concurrency model:
+//   - Stored members are immutable once published. Every update creates a new
+//     member copy and replaces the map entry; stored members are never mutated.
+//   - Reads (Map / ListByType / GetMember / Random) are lock-free and return the
+//     stored member directly. Callers must treat it as read-only.
+//   - Writes take mutex's write lock. A notification reads the listener slice
+//     header under the read lock, releases it, then invokes callbacks with no
+//     lock held. Listeners may therefore call any Discovery method (including
+//     member writes and listener registration) without deadlocking; a listener
+//     registered during a notification does not receive that event.
+//   - Notifications are delivered after the state change is committed, but they
+//     may interleave with later changes. Treat an event as a hint and re-query
+//     GetMember when the authoritative state matters.
 //
-// This implementation is designed as a composable base: other backends (nats, etcd)
-// embed ComponentDefault to reuse the member storage and listener notification logic.
+// The read-only contract is what makes lock-free reads possible: mutating a
+// returned member (including its Settings map) would corrupt shared state.
 type ComponentDefault struct {
 	cfacade.Component
-	memberMap        sync.Map                 // key:nodeID, value:cfacade.IMember
+	mutex            sync.RWMutex             // write lock: member updates and listener registration; read lock: notifications
+	memberMap        sync.Map                 // key:nodeID, value:*cproto.Member (immutable after Store)
 	onAddListener    []cfacade.MemberListener // listeners for member add events
 	onUpdateListener []cfacade.MemberListener // listeners for member update events
 	onRemoveListener []cfacade.MemberListener // listeners for member remove events
@@ -44,7 +54,6 @@ func (*ComponentDefault) Name() string {
 }
 
 // Init loads node configuration from the profile file.
-// sync.Map is usable in its zero value, no explicit initialization needed.
 func (n *ComponentDefault) Init() {
 	n.loadConfig()
 }
@@ -56,6 +65,9 @@ func (n *ComponentDefault) Mode() string {
 // loadConfig parses the "node" section of the profile file and populates memberMap.
 // Each node entry must have: node_id, rpc_address, and optional __settings__.
 // Duplicate nodeIDs or empty nodeIDs within a node type will skip that entry.
+//
+// It is called from Init on the main goroutine, before background goroutines
+// and actors start, so it does not take mutex.
 func (n *ComponentDefault) loadConfig() {
 	nodeConfig := cprofile.GetConfig(ConfigKeyNode)
 	if nodeConfig.LastError() != nil {
@@ -74,7 +86,7 @@ func (n *ComponentDefault) loadConfig() {
 				break
 			}
 
-			if _, found := n.GetMember(nodeID); found {
+			if _, found := n.memberMap.Load(nodeID); found {
 				clog.Errorf("nodeType = %s, nodeID = %s, duplicate nodeID", nodeType, nodeID)
 				break
 			}
@@ -96,7 +108,7 @@ func (n *ComponentDefault) loadConfig() {
 	}
 }
 
-// Map returns a snapshot of all known members as a plain map.
+// Map returns all known members. The returned members are read-only.
 func (n *ComponentDefault) Map() map[string]cfacade.IMember {
 	memberMap := map[string]cfacade.IMember{}
 
@@ -110,14 +122,19 @@ func (n *ComponentDefault) Map() map[string]cfacade.IMember {
 	return memberMap
 }
 
-// ListByType returns members of the given nodeType, excluding any nodes listed in filterNodeID.
+// ListByType returns members of the given nodeType, excluding any nodes listed
+// in filterNodeID. The returned members are read-only.
 func (n *ComponentDefault) ListByType(nodeType string, filterNodeID ...string) []cfacade.IMember {
 	var memberList []cfacade.IMember
 
 	n.memberMap.Range(func(key, value any) bool {
-		member := value.(cfacade.IMember)
+		member, ok := value.(cfacade.IMember)
+		if !ok {
+			return true
+		}
+
 		if member.GetNodeType() == nodeType {
-			if _, ok := cslice.StringIn(member.GetNodeID(), filterNodeID); !ok {
+			if _, found := cslice.StringIn(member.GetNodeID(), filterNodeID); !found {
 				memberList = append(memberList, member)
 			}
 		}
@@ -147,15 +164,24 @@ func (n *ComponentDefault) Random(nodeType string) (cfacade.IMember, bool) {
 
 // GetType returns the node type for the given nodeID.
 func (n *ComponentDefault) GetType(nodeID string) (nodeType string, err error) {
-	member, found := n.GetMember(nodeID)
+	member, found := n.GetProtoMember(nodeID)
 	if !found {
 		return "", cerr.Errorf("nodeID = %s not found.", nodeID)
 	}
 	return member.GetNodeType(), nil
 }
 
-// GetMember looks up a member by nodeID. Returns nil, false if not found or nodeID is empty.
+// GetMember looks up a member by nodeID. The returned member is read-only.
+// Returns nil, false if not found or nodeID is empty.
 func (n *ComponentDefault) GetMember(nodeID string) (cfacade.IMember, bool) {
+	member, ok := n.GetProtoMember(nodeID)
+	return member, ok
+}
+
+// GetProtoMember looks up a member by nodeID and returns the concrete protobuf
+// member. Members must have been stored as *cproto.Member, which is what all
+// built-in backends use. The returned member is read-only.
+func (n *ComponentDefault) GetProtoMember(nodeID string) (*cproto.Member, bool) {
 	if nodeID == "" {
 		return nil, false
 	}
@@ -165,12 +191,33 @@ func (n *ComponentDefault) GetMember(nodeID string) (cfacade.IMember, bool) {
 		return nil, false
 	}
 
-	return value.(cfacade.IMember), found
+	member, ok := value.(*cproto.Member)
+	if !ok {
+		return nil, false
+	}
+
+	return member, true
+}
+
+// GetCloneMember returns a deep copy of the member with the given nodeID.
+// The copy is private to the caller and safe to modify.
+//
+// Read-only callers may call it without a lock because published members are
+// immutable. Update paths (clone-modify-store) must hold mutex's write lock
+// while calling it, so the copy is based on the latest value and cannot lose
+// a concurrent update.
+func (n *ComponentDefault) GetCloneMember(nodeID string) (*cproto.Member, bool) {
+	member, found := n.GetProtoMember(nodeID)
+	if !found {
+		return nil, false
+	}
+
+	return member.Clone(), true
 }
 
 // UpdateSetting updates a single setting on the local node's member entry
-// and notifies OnUpdateMember listeners. If the local node is not in the
-// member map (e.g. before Init completes), the call is silently ignored.
+// and notifies OnUpdateMember listeners. The stored member is replaced by a new
+// immutable copy. If the local node is not in the member map, the call is ignored.
 //
 // Backends with a transport layer (nats, etcd) override this method to also
 // broadcast the change to other nodes.
@@ -184,26 +231,23 @@ func (n *ComponentDefault) UpdateSetting(key, value string) {
 		return
 	}
 
-	raw, found := n.memberMap.Load(nodeID)
+	n.mutex.Lock()
+	updated, found := n.GetCloneMember(nodeID)
 	if !found {
+		n.mutex.Unlock()
 		return
 	}
 
-	member, ok := raw.(*cproto.Member)
-	if !ok {
-		return
-	}
+	updated.UpdateSetting(key, value)
+	n.memberMap.Store(nodeID, updated)
+	n.mutex.Unlock()
 
-	member.UpdateSetting(key, value)
-
-	for _, listener := range n.onUpdateListener {
-		listener(member)
-	}
+	n.notifyUpdateListeners(updated)
 }
 
 // UpdateSettings updates multiple settings on the local node's member entry
-// and notifies OnUpdateMember listeners once. If the local node is not in the
-// member map, the call is silently ignored.
+// and notifies OnUpdateMember listeners once. The stored member is replaced by a
+// new immutable copy. If the local node is not in the member map, the call is ignored.
 //
 // Backends with a transport layer (nats, etcd) override this method to also
 // broadcast the change to other nodes.
@@ -217,21 +261,18 @@ func (n *ComponentDefault) UpdateSettings(settings map[string]string) {
 		return
 	}
 
-	raw, found := n.memberMap.Load(nodeID)
+	n.mutex.Lock()
+	updated, found := n.GetCloneMember(nodeID)
 	if !found {
+		n.mutex.Unlock()
 		return
 	}
 
-	member, ok := raw.(*cproto.Member)
-	if !ok {
-		return
-	}
+	updated.UpdateSettings(settings)
+	n.memberMap.Store(nodeID, updated)
+	n.mutex.Unlock()
 
-	member.UpdateSettings(settings)
-
-	for _, listener := range n.onUpdateListener {
-		listener(member)
-	}
+	n.notifyUpdateListeners(updated)
 }
 
 // OnAddMember registers a listener that is called after a member is added via AddMember().
@@ -240,7 +281,10 @@ func (n *ComponentDefault) OnAddMember(listener cfacade.MemberListener) {
 	if listener == nil {
 		return
 	}
+
+	n.mutex.Lock()
 	n.onAddListener = append(n.onAddListener, listener)
+	n.mutex.Unlock()
 }
 
 // OnUpdateMember registers a listener that is called when an existing member is updated via UpdateMember().
@@ -249,7 +293,10 @@ func (n *ComponentDefault) OnUpdateMember(listener cfacade.MemberListener) {
 	if listener == nil {
 		return
 	}
+
+	n.mutex.Lock()
 	n.onUpdateListener = append(n.onUpdateListener, listener)
+	n.mutex.Unlock()
 }
 
 // OnRemoveMember registers a listener that is called after a member is removed via RemoveMember().
@@ -258,50 +305,133 @@ func (n *ComponentDefault) OnRemoveMember(listener cfacade.MemberListener) {
 	if listener == nil {
 		return
 	}
+
+	n.mutex.Lock()
 	n.onRemoveListener = append(n.onRemoveListener, listener)
+	n.mutex.Unlock()
 }
 
-// AddMember inserts a member into the local member table.
-// If the member already exists, logs a debug message but still notifies add listeners.
-// Otherwise stores the new member and notifies all onAddListener callbacks.
-func (n *ComponentDefault) AddMember(member cfacade.IMember) {
+// AddMember inserts an immutable protobuf member into the local member table.
+// If the member already exists, it is left unchanged and add listeners are not
+// notified; use UpdateMember to replace an existing member.
+func (n *ComponentDefault) AddMember(member *cproto.Member) {
+	if member == nil || member.GetNodeID() == "" {
+		clog.Warnf("[discovery] ignore invalid member: %v", member)
+		return
+	}
+
+	n.mutex.Lock()
 	_, isDuplicate := n.memberMap.LoadOrStore(member.GetNodeID(), member)
+	n.mutex.Unlock()
+
 	if isDuplicate {
 		clog.Debugf("Add Duplicate Member. [member = %s]", member)
-	} else {
-		clog.Debugf("Add Member. [ member = %s]", member)
+		return
 	}
 
-	for _, listener := range n.onAddListener {
-		listener(member)
-	}
+	clog.Debugf("Add Member. [ member = %s]", member)
+
+	n.notifyAddListeners(member)
 }
 
-// UpdateMember updates an existing member in the local member table.
-// If the member doesn't exist, it is stored but no update listeners are notified.
-// If the member exists, the stored value is replaced and onUpdateListener callbacks fire.
-func (n *ComponentDefault) UpdateMember(member *cproto.Member) {
-	value, loaded := n.memberMap.LoadOrStore(member.NodeID, member)
-	if loaded {
-		member := value.(cfacade.IMember)
-		clog.Debugf("Update member. [member = %s]", member)
+// UpdateMember replaces a member only when it already exists locally.
+// Unknown members are ignored, so a delayed update broadcast cannot resurrect a
+// member that was already removed. Returns true when the member was updated.
+func (n *ComponentDefault) UpdateMember(member *cproto.Member) bool {
+	return n.replaceExistingMember(member, true)
+}
 
-		for _, listener := range n.onUpdateListener {
-			listener(member)
-		}
+// ReplaceMember replaces a member only when it already exists locally, without
+// notifying update listeners. Backends that publish their own change events
+// (e.g. over a transport layer) use it to keep the local table in sync while
+// owning the notification policy.
+func (n *ComponentDefault) ReplaceMember(member *cproto.Member) bool {
+	return n.replaceExistingMember(member, false)
+}
+
+func (n *ComponentDefault) replaceExistingMember(member *cproto.Member, notify bool) bool {
+	if member == nil || member.NodeID == "" {
+		clog.Warnf("[discovery] ignore invalid member: %v", member)
+		return false
 	}
+
+	n.mutex.Lock()
+	_, loaded := n.memberMap.Load(member.NodeID)
+	if loaded {
+		n.memberMap.Store(member.NodeID, member)
+	}
+	n.mutex.Unlock()
+
+	if !loaded {
+		return false
+	}
+
+	if notify {
+		n.notifyUpdateListeners(member)
+	}
+
+	return true
 }
 
 // RemoveMember deletes a member from the local member table by nodeID.
 // If the member existed, notifies all onRemoveListener callbacks.
 func (n *ComponentDefault) RemoveMember(nodeID string) {
+	n.mutex.Lock()
 	value, loaded := n.memberMap.LoadAndDelete(nodeID)
-	if loaded {
-		member := value.(cfacade.IMember)
-		clog.Debugf("Remove member. [member = %s]", member)
+	n.mutex.Unlock()
 
-		for _, listener := range n.onRemoveListener {
-			listener(member)
-		}
+	if !loaded {
+		return
 	}
+
+	member, ok := value.(cfacade.IMember)
+	if !ok {
+		return
+	}
+
+	clog.Debugf("Remove member. [member = %s]", member)
+
+	n.notifyRemoveListeners(member)
+}
+
+// notifyMemberListeners invokes a listener snapshot with panic isolation so one
+// faulty listener cannot break discovery processing. Callbacks run without
+// holding mutex; a listener may update members or register listeners, and such
+// changes are not included in the current notification.
+func notifyMemberListeners(listeners []cfacade.MemberListener, member cfacade.IMember) {
+	for _, listener := range listeners {
+		cutils.Try(func() {
+			listener(member)
+		}, func(errString string) {
+			clog.Errorf("[discovery] member listener panic: %s", errString)
+		})
+	}
+}
+
+// notifyAddListeners snapshots the listener header under the read lock and then
+// invokes callbacks outside the lock. Appending only writes beyond the old len
+// (or into a new backing array), so iterating the old header is race-free.
+func (n *ComponentDefault) notifyAddListeners(member cfacade.IMember) {
+	n.mutex.RLock()
+	listeners := n.onAddListener
+	n.mutex.RUnlock()
+	notifyMemberListeners(listeners, member)
+}
+
+// notifyUpdateListeners snapshots the listener header under the read lock and
+// then invokes callbacks outside the lock.
+func (n *ComponentDefault) notifyUpdateListeners(member cfacade.IMember) {
+	n.mutex.RLock()
+	listeners := n.onUpdateListener
+	n.mutex.RUnlock()
+	notifyMemberListeners(listeners, member)
+}
+
+// notifyRemoveListeners snapshots the listener header under the read lock and
+// then invokes callbacks outside the lock.
+func (n *ComponentDefault) notifyRemoveListeners(member cfacade.IMember) {
+	n.mutex.RLock()
+	listeners := n.onRemoveListener
+	n.mutex.RUnlock()
+	notifyMemberListeners(listeners, member)
 }

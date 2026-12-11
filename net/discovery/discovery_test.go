@@ -11,23 +11,24 @@ type testDiscoveryComponent struct {
 	mode string
 }
 
-func (t *testDiscoveryComponent) Mode() string                             { return t.mode }
-func (t *testDiscoveryComponent) Name() string                             { return "test" }
-func (t *testDiscoveryComponent) App() cfacade.IApplication                { return nil }
-func (t *testDiscoveryComponent) Set(cfacade.IApplication)                 {}
-func (t *testDiscoveryComponent) Init()                                    {}
-func (t *testDiscoveryComponent) OnAfterInit()                             {}
-func (t *testDiscoveryComponent) OnBeforeStop()                            {}
-func (t *testDiscoveryComponent) OnStop()                                  {}
-func (t *testDiscoveryComponent) Map() map[string]cfacade.IMember          { return nil }
+func (t *testDiscoveryComponent) Mode() string                                   { return t.mode }
+func (t *testDiscoveryComponent) Name() string                                   { return "test" }
+func (t *testDiscoveryComponent) App() cfacade.IApplication                      { return nil }
+func (t *testDiscoveryComponent) Set(cfacade.IApplication)                       {}
+func (t *testDiscoveryComponent) Init()                                          {}
+func (t *testDiscoveryComponent) OnAfterInit()                                   {}
+func (t *testDiscoveryComponent) OnRunning()                                     {}
+func (t *testDiscoveryComponent) OnBeforeStop()                                  {}
+func (t *testDiscoveryComponent) OnStop()                                        {}
+func (t *testDiscoveryComponent) Map() map[string]cfacade.IMember                { return nil }
 func (t *testDiscoveryComponent) ListByType(string, ...string) []cfacade.IMember { return nil }
-func (t *testDiscoveryComponent) Random(string) (cfacade.IMember, bool)    { return nil, false }
-func (t *testDiscoveryComponent) GetMember(string) (cfacade.IMember, bool) { return nil, false }
-func (t *testDiscoveryComponent) UpdateSetting(string, string)              {}
-func (t *testDiscoveryComponent) UpdateSettings(map[string]string)          {}
-func (t *testDiscoveryComponent) OnAddMember(cfacade.MemberListener)       {}
-func (t *testDiscoveryComponent) OnUpdateMember(cfacade.MemberListener)    {}
-func (t *testDiscoveryComponent) OnRemoveMember(cfacade.MemberListener)    {}
+func (t *testDiscoveryComponent) Random(string) (cfacade.IMember, bool)          { return nil, false }
+func (t *testDiscoveryComponent) GetMember(string) (cfacade.IMember, bool)       { return nil, false }
+func (t *testDiscoveryComponent) UpdateSetting(string, string)                   {}
+func (t *testDiscoveryComponent) UpdateSettings(map[string]string)               {}
+func (t *testDiscoveryComponent) OnAddMember(cfacade.MemberListener)             {}
+func (t *testDiscoveryComponent) OnUpdateMember(cfacade.MemberListener)          {}
+func (t *testDiscoveryComponent) OnRemoveMember(cfacade.MemberListener)          {}
 
 // TestGetDiscovery_Found verifies that a registered component can be looked up by mode.
 func TestGetDiscovery_Found(t *testing.T) {

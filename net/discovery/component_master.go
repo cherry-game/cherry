@@ -3,6 +3,7 @@ package cherryDiscovery
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	ctime "github.com/cherry-game/cherry/extend/time"
@@ -28,19 +29,21 @@ var registerRequired = []byte{0x01}
 //  5. Workers broadcast remove messages on shutdown.
 //
 // natsSubjects holds the NATS subject strings built from prefix and masterID.
-// thisMember is the local node's member info, synced with the master on setting changes.
+// The local node's member lives in memberMap under app.NodeID(); there is no
+// separate copy. lastAtMap stores heartbeat timestamps on the master.
 // ctx/cancel control the lifecycle of background goroutines (ticker, heartbeat check).
 type (
 	ComponentMaster struct {
 		ComponentDefault
 		natsSubjects
-		thisMember       *cproto.Member     // local node's member info, updated on setting changes
-		masterID         string             // the designated master node ID from config
-		ctx              context.Context    // lifecycle context for background goroutines
-		cancel           context.CancelFunc // cancel func
-		replySubject     string             // reply subject base for RequestSync responses
-		publishConnect   *cnats.Connect     // send: Publish/RequestSync/ReplySync
-		subscribeConnect *cnats.Connect     // receive: Subscribe
+		lastAtMap         sync.Map           // key:nodeID, value:int64 (heartbeat timestamps, master only)
+		heartbeatInterval time.Duration      // worker heartbeat interval (configurable)
+		masterID          string             // the designated master node ID from config
+		ctx               context.Context    // lifecycle context for background goroutines
+		cancel            context.CancelFunc // cancel func
+		replySubject      string             // reply subject base for RequestSync responses
+		publishConnect    *cnats.Connect     // send: Publish/RequestSync/ReplySync
+		subscribeConnect  *cnats.Connect     // receive: Subscribe
 	}
 
 	natsSubjects struct {
@@ -52,10 +55,6 @@ type (
 		heartbeatSubject string // master: receive heartbeat; worker: send heartbeat
 	}
 )
-
-func NewMaster() ComponentMaster {
-	return ComponentMaster{}
-}
 
 func (m *ComponentMaster) Mode() string {
 	return "nats"
@@ -69,31 +68,82 @@ func (m *ComponentMaster) Init() {
 
 // UpdateSetting updates a single setting on this member and broadcasts the change.
 func (m *ComponentMaster) UpdateSetting(key, value string) {
-	m.thisMember.UpdateSetting(key, value)
-	m.sendUpdateMember()
+	member := m.updateSelfSettings(map[string]string{key: value})
+	m.sendUpdateMember(member)
 }
 
 // UpdateSettings updates multiple settings on this member and broadcasts the change.
 func (m *ComponentMaster) UpdateSettings(setting map[string]string) {
-	for key, value := range setting {
-		m.thisMember.UpdateSetting(key, value)
-	}
-
-	m.sendUpdateMember()
+	member := m.updateSelfSettings(setting)
+	m.sendUpdateMember(member)
 }
 
-// Stop performs a graceful shutdown: workers send a remove message,
-// then the lifecycle context is cancelled to stop all background loops.
-func (m *ComponentMaster) Stop() {
+// updateSelfSettings publishes a new immutable copy of the local node's member
+// with the given settings applied. memberMap is the single source of truth;
+// writers are serialized by mutex so concurrent settings updates cannot lose
+// changes. Returns nil when the local member is not in the table.
+func (m *ComponentMaster) updateSelfSettings(settings map[string]string) *cproto.Member {
+	selfNodeID := m.App().NodeID()
+
+	m.mutex.Lock()
+	updated, found := m.GetCloneMember(selfNodeID)
+	if !found {
+		m.mutex.Unlock()
+		return nil
+	}
+
+	for key, value := range settings {
+		updated.UpdateSetting(key, value)
+	}
+
+	m.memberMap.Store(selfNodeID, updated)
+	m.mutex.Unlock()
+
+	return updated
+}
+
+// selfMember returns the current immutable self-member snapshot.
+func (m *ComponentMaster) selfMember() *cproto.Member {
+	member, found := m.GetProtoMember(m.App().NodeID())
+	if !found {
+		return nil
+	}
+
+	return member
+}
+
+// OnStop performs a graceful shutdown: workers broadcast a remove message
+// before the NATS connections close, then background loops are cancelled.
+func (m *ComponentMaster) OnStop() {
 	if m.isClient() {
-		m.sendRemove(m.thisMember.NodeID)
+		m.sendRemove(m.App().NodeID())
+		clog.Debugf("[OnStop] NodeID = %s is unregister", m.App().NodeID())
+	}
+
+	if m.publishConnect != nil {
+		_ = m.publishConnect.FlushTimeout(time.Second)
 	}
 
 	if m.cancel != nil {
 		m.cancel()
 	}
 
-	clog.Debugf("[Stop] NodeID = %s is unregister", m.App().NodeID())
+	if m.publishConnect != nil {
+		m.publishConnect.Close()
+	}
+	if m.subscribeConnect != nil {
+		m.subscribeConnect.Close()
+	}
+}
+
+// OnRunning starts the discovery background loops once the application is
+// running: the master starts timeout checking, workers start heartbeat/register.
+func (m *ComponentMaster) OnRunning() {
+	if m.isMaster() {
+		go m.heartbeatCheck()
+	} else {
+		go m.clientTicker()
+	}
 }
 
 func (m *ComponentMaster) isMaster() bool {
@@ -123,11 +173,12 @@ func (m *ComponentMaster) init() {
 
 	// Build cancel context for background goroutine lifecycle
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.heartbeatInterval = m.resolveHeartbeatInterval()
 
 	m.masterInit()
 	m.clientInit()
 
-	clog.Infof("[init] Discovery = %s is running. [isMaster = %v, nodeID = %s]", m.Mode(), m.isMaster(), m.App().NodeID())
+	clog.Infof("[init] Discovery = %s is init. [isMaster = %v, nodeID = %s]", m.Mode(), m.isMaster(), m.App().NodeID())
 }
 
 // loadThisMember reads NATS/member config from profile and constructs the local member.
@@ -165,10 +216,9 @@ func (m *ComponentMaster) loadThisMember() {
 		panic(err)
 	}
 
-	m.thisMember = NewMemberWithApp(m.App())
-
-	// Register self in the local member table
-	m.AddMember(m.thisMember)
+	// Register self in the local member table. The timeout scan skips self, so
+	// no lastAtMap entry is needed for the local node.
+	m.ComponentDefault.AddMember(NewMemberWithApp(m.App()))
 }
 
 // masterInit sets up subscriptions that only the master node needs:
@@ -181,9 +231,6 @@ func (m *ComponentMaster) masterInit() {
 	m.registerSubscribe()
 	m.updateSubscribe()
 	m.removeSubscribe()
-
-	// Master runs heartbeat timeout detection in background
-	go m.heartbeatCheck()
 	m.heartbeatSubscribe()
 }
 
@@ -197,9 +244,6 @@ func (m *ComponentMaster) clientInit() {
 	m.addSubscribe()
 	m.updateSubscribe()
 	m.removeSubscribe()
-
-	// Workers periodically heartbeat and re-register
-	go m.clientTicker()
 }
 
 // addSubscribe handles "member added" broadcasts from the master.
@@ -212,10 +256,12 @@ func (m *ComponentMaster) addSubscribe() {
 			return
 		}
 
-		if _, ok := m.GetMember(addMember.NodeID); !ok {
-			if addMember.NodeID != m.thisMember.GetNodeID() {
-				m.AddMember(addMember)
-			}
+		if addMember.NodeID == m.App().NodeID() {
+			return
+		}
+
+		if !m.ComponentDefault.UpdateMember(addMember) {
+			m.ComponentDefault.AddMember(addMember)
 		}
 	})
 	if err != nil {
@@ -223,11 +269,38 @@ func (m *ComponentMaster) addSubscribe() {
 	}
 }
 
-// clientTicker runs on worker nodes: every second it sends a heartbeat.
-// If the heartbeat reply indicates the master doesn't know this node (non-empty reply),
-// a full registration is triggered. Waits for the application to reach running state.
+// resolveHeartbeatInterval returns the configured worker heartbeat interval,
+// clamped so the heartbeat timeout can still cover at least three intervals.
+func (m *ComponentMaster) resolveHeartbeatInterval() time.Duration {
+	intervalSec := m.App().Settings().GetInt64("cluster_heartbeat_interval", 1)
+	if intervalSec < 1 {
+		intervalSec = 1
+	}
+
+	timeoutSec := m.App().Settings().GetInt64("cluster_heartbeat_timeout", 3)
+	if timeoutSec > 0 && intervalSec*2 >= timeoutSec {
+		intervalSec = timeoutSec / 3
+		if intervalSec < 1 {
+			intervalSec = 1
+		}
+		clog.Warnf("[init] heartbeat interval is too large for the timeout; adjusted. [interval = %ds, timeout = %ds]", intervalSec, timeoutSec)
+	}
+
+	return time.Duration(intervalSec) * time.Second
+}
+
+// clientTicker runs on worker nodes after the application reaches running state.
+// It performs one full registration before the heartbeat loop: a worker that
+// crashed and restarted within the master's heartbeat timeout is still known to
+// the master, so heartbeats alone would not request re-registration and the
+// local member table would stay incomplete. Afterwards a heartbeat reply that
+// carries the registerRequired marker also triggers a full registration.
 func (m *ComponentMaster) clientTicker() {
-	ticker := time.NewTicker(time.Second)
+	// Initial full sync before regular heartbeats (also covers a late-starting
+	// master; a failed attempt is retried through the heartbeat path).
+	m.sendRegister2Master()
+
+	ticker := time.NewTicker(m.heartbeatInterval)
 	defer ticker.Stop()
 
 	for {
@@ -236,11 +309,6 @@ func (m *ComponentMaster) clientTicker() {
 			clog.Info("[clientTicker] Is exit.")
 			return
 		case <-ticker.C:
-			if !m.App().Running() {
-				clog.Info("[clientTicker] Waiting for the application to change its running state.")
-				continue
-			}
-
 			// Heartbeat first; if master replies with registerRequired marker,
 			// send a full registration to sync the member list.
 			if m.sendHeartbeat2Master() {
@@ -251,11 +319,11 @@ func (m *ComponentMaster) clientTicker() {
 }
 
 // sendHeartbeat2Master sends a heartbeat request to the master.
-// Returns true if the master replied (meaning this node is known),
-// or true if the reply contains registerRequired (unknown node, re-register needed).
-// Returns false on error (master unreachable).
+// Returns true when the master replies with the registerRequired marker (the
+// node is unknown and must re-register); returns false when the node is known
+// (empty reply) or on error.
 func (m *ComponentMaster) sendHeartbeat2Master() bool {
-	nodeIDBytes, err := m.NodeID2Bytes(m.thisMember.NodeID)
+	nodeIDBytes, err := m.NodeID2Bytes(m.App().NodeID())
 	if err != nil {
 		clog.Warnf("[sendHeartbeat2Master] NodeID to bytes error. err = %s", err)
 		return false
@@ -274,7 +342,13 @@ func (m *ComponentMaster) sendHeartbeat2Master() bool {
 // sendRegister2Master sends a full registration to the master and processes
 // the member list reply, adding any members not yet known locally.
 func (m *ComponentMaster) sendRegister2Master() {
-	memberBytes, err := m.member2Bytes(m.thisMember)
+	selfMember := m.selfMember()
+	if selfMember == nil {
+		clog.Warnf("[sendRegister2Master] local member is not in the member table. nodeID = %s", m.App().NodeID())
+		return
+	}
+
+	memberBytes, err := m.member2Bytes(selfMember)
 	if err != nil {
 		clog.Warnf("[sendRegister2Master] member marshal error. err = %s", err)
 		return
@@ -296,34 +370,42 @@ func (m *ComponentMaster) sendRegister2Master() {
 	}
 
 	for _, member := range memberList.GetList() {
-		if member.NodeID == m.thisMember.NodeID {
+		if member.NodeID == selfMember.NodeID {
 			continue
 		}
 
-		if _, ok := m.GetMember(member.GetNodeID()); !ok {
-			m.AddMember(member)
+		if !m.ComponentDefault.UpdateMember(member) {
+			m.ComponentDefault.AddMember(member)
 		}
 	}
 }
 
 // sendUpdateMember broadcasts updated member info (typically settings changes)
 // to all nodes via the update subject.
-func (m *ComponentMaster) sendUpdateMember() {
-	memberBytes, err := m.member2Bytes(m.thisMember)
+func (m *ComponentMaster) sendUpdateMember(member *cproto.Member) {
+	if member == nil {
+		return
+	}
+
+	memberBytes, err := m.member2Bytes(member)
 	if err != nil {
-		clog.Warnf("[UpdateMember] member marshal error. err = %s", err)
+		clog.Warnf("[sendUpdateMember] member marshal error. err = %s", err)
 		return
 	}
 
 	err = m.publishConnect.Publish(m.updateSubject, memberBytes)
 	if err != nil {
-		clog.Warnf("[UpdateMember] Fail. master = %s, err = %s", m.masterID, err)
+		clog.Warnf("[sendUpdateMember] Fail. master = %s, err = %s", m.masterID, err)
 		return
 	}
 }
 
 // sendRemove publishes a remove notification to the master/peers for the given nodeID.
 func (m *ComponentMaster) sendRemove(nodeID string) {
+	if m.publishConnect == nil {
+		return
+	}
+
 	nodeBytes, err := m.NodeID2Bytes(nodeID)
 	if err != nil {
 		clog.Warnf("[sendRemove] NodeID2Bytes error. err = %s", err)
@@ -337,8 +419,8 @@ func (m *ComponentMaster) sendRemove(nodeID string) {
 }
 
 // heartbeatCheck runs on the master node: every second it iterates all members
-// and removes those whose LastAt + HeartbeatTimeout exceeds the current time.
-// Also sends a remove broadcast for each timed-out member.
+// and removes those whose latest heartbeat + HeartbeatTimeout exceeds the
+// current time. Also sends a remove broadcast for each timed-out member.
 func (m *ComponentMaster) heartbeatCheck() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -354,11 +436,51 @@ func (m *ComponentMaster) heartbeatCheck() {
 	}
 }
 
-// checkMemberTimeout scans all known members and evicts those whose
-// last heartbeat timestamp exceeds their configured heartbeat timeout.
-// The local node (thisMember) is never evicted.
+// memberTimeout reports whether the given member's latest heartbeat timestamp
+// has exceeded its configured heartbeat timeout. A member with no recorded
+// timestamp is treated as just seen: the current time is recorded and the member
+// is not evicted this round.
+func (m *ComponentMaster) memberTimeout(protoMember *cproto.Member, nowMillis int64) bool {
+	value, found := m.lastAtMap.Load(protoMember.NodeID)
+	if !found {
+		m.lastAtMap.Store(protoMember.NodeID, nowMillis)
+		// The member may have been removed concurrently; drop the timestamp
+		// instead of leaving an entry that would never be cleaned up.
+		if _, ok := m.GetProtoMember(protoMember.NodeID); !ok {
+			m.lastAtMap.Delete(protoMember.NodeID)
+		}
+		return false
+	}
+
+	lastAtMillis, ok := value.(int64)
+	if !ok {
+		m.lastAtMap.Store(protoMember.NodeID, nowMillis)
+		return false
+	}
+
+	return lastAtMillis+protoMember.HeartbeatTimeout < nowMillis
+}
+
+// isNodeTimeout looks up the member and delegates to memberTimeout.
+func (m *ComponentMaster) isNodeTimeout(nodeID string, nowMillis int64) bool {
+	member, found := m.GetProtoMember(nodeID)
+	if !found {
+		return false
+	}
+
+	return m.memberTimeout(member, nowMillis)
+}
+
+// checkMemberTimeout scans all known members and evicts those whose last
+// heartbeat timestamp exceeds their configured heartbeat timeout. The local
+// node is never evicted. Each candidate is re-checked against the latest
+// lastAtMap right before removal, because a heartbeat or re-registration may
+// arrive between the scan and the removal.
 func (m *ComponentMaster) checkMemberTimeout() {
 	now := ctime.Now().ToMillisecond()
+	selfNodeID := m.App().NodeID()
+
+	var timeoutNodeIDS []string
 	m.memberMap.Range(func(key, value any) bool {
 		protoMember, ok := value.(*cproto.Member)
 		if !ok {
@@ -366,21 +488,29 @@ func (m *ComponentMaster) checkMemberTimeout() {
 			return true
 		}
 
-		if protoMember.NodeID == m.thisMember.GetNodeID() {
+		if protoMember.NodeID == selfNodeID {
 			return true
 		}
 
-		if protoMember.IsTimeout(now) {
-			m.RemoveMember(protoMember.NodeID)
-			m.sendRemove(protoMember.NodeID)
+		if m.memberTimeout(protoMember, now) {
+			timeoutNodeIDS = append(timeoutNodeIDS, protoMember.NodeID)
 		}
 
 		return true
 	})
+
+	for _, nodeID := range timeoutNodeIDS {
+		if !m.isNodeTimeout(nodeID, ctime.Now().ToMillisecond()) {
+			continue
+		}
+
+		m.RemoveMember(nodeID)
+		m.sendRemove(nodeID)
+	}
 }
 
 // registerSubscribe handles incoming register requests on the master.
-// Steps: 1) stamp heartbeat time on the new member, 2) add to local table,
+// Steps: 1) record the heartbeat time in lastAtMap, 2) add to the local table,
 // 3) broadcast add to all workers, 4) reply with the full member list.
 func (m *ComponentMaster) registerSubscribe() {
 	err := m.subscribeConnect.Subscribe(m.registerSubject, func(msg *nats.Msg) {
@@ -392,8 +522,10 @@ func (m *ComponentMaster) registerSubscribe() {
 
 		// Initialize heartbeat timestamp to now so the new member isn't
 		// immediately considered timed out.
-		newMember.LastAt = ctime.Now().ToMillisecond()
-		m.AddMember(newMember)
+		m.lastAtMap.Store(newMember.NodeID, ctime.Now().ToMillisecond())
+		if !m.ComponentDefault.UpdateMember(newMember) {
+			m.ComponentDefault.AddMember(newMember)
+		}
 		m.sendAdd(newMember)
 		m.replyMemberList(msg)
 	})
@@ -403,8 +535,8 @@ func (m *ComponentMaster) registerSubscribe() {
 }
 
 // heartbeatSubscribe handles heartbeat pings on the master.
-// Known members get their LastAt timestamp updated and an empty reply.
-// Unknown members get a registerRequired marker reply to trigger full registration.
+// Known members get their heartbeat timestamp updated in lastAtMap and an empty
+// reply. Unknown members get a registerRequired marker reply to trigger full registration.
 func (m *ComponentMaster) heartbeatSubscribe() {
 	err := m.subscribeConnect.Subscribe(m.heartbeatSubject, func(msg *nats.Msg) {
 		nodeID, err := m.bytes2NodeID(msg.Data)
@@ -415,11 +547,7 @@ func (m *ComponentMaster) heartbeatSubscribe() {
 
 		reqID := msg.Header.Get(cnats.REQ_ID)
 
-		if value, found := m.GetMember(nodeID); found {
-			// Known node: refresh heartbeat timestamp
-			if protoMember, ok := value.(*cproto.Member); ok {
-				protoMember.LastAt = ctime.Now().ToMillisecond()
-			}
+		if m.updateNodeLastAt(nodeID) {
 			m.publishConnect.RequestReply(reqID, msg.Reply, nil)
 		} else {
 			// Unknown node: signal it to send a full registration
@@ -429,6 +557,31 @@ func (m *ComponentMaster) heartbeatSubscribe() {
 	if err != nil {
 		clog.Warnf("[heartbeatSubscribe] fail. subject = %s, err = %s", m.heartbeatSubject, err)
 	}
+}
+
+// updateNodeLastAt records a heartbeat timestamp outside the immutable member
+// entry, so frequent heartbeats do not clone members or take the write lock.
+// Returns false when the member is unknown.
+//
+// The timestamp is stored before the existence check: a concurrent RemoveMember
+// deletes both the member and its timestamp, but it may run between an existence
+// check and the store. Re-checking after the store and dropping the timestamp if
+// the member is gone closes that window.
+func (m *ComponentMaster) updateNodeLastAt(nodeID string) bool {
+	m.lastAtMap.Store(nodeID, ctime.Now().ToMillisecond())
+
+	if _, found := m.GetProtoMember(nodeID); !found {
+		m.lastAtMap.Delete(nodeID)
+		return false
+	}
+
+	return true
+}
+
+// RemoveMember deletes the member and its heartbeat timestamp.
+func (m *ComponentMaster) RemoveMember(nodeID string) {
+	m.lastAtMap.Delete(nodeID)
+	m.ComponentDefault.RemoveMember(nodeID)
 }
 
 // replyMemberList sends the full member list back to a requesting node
@@ -476,15 +629,33 @@ func (m *ComponentMaster) removeSubscribe() {
 			return
 		}
 
-		m.ComponentDefault.RemoveMember(nodeID)
+		m.RemoveMember(nodeID)
 	})
 	if err != nil {
 		clog.Warnf("[removeSubscribe] fail. subject = %s, err = %s", m.removeSubject, err)
 	}
 }
 
+// applyUpdate applies a settings update from another node. Updates only refresh
+// members already present locally; an unknown node is ignored so a delayed
+// broadcast cannot resurrect a removed member. On the master, an accepted update
+// is also treated as a liveness signal and refreshes lastAtMap.
+func (m *ComponentMaster) applyUpdate(member *cproto.Member) {
+	if member.NodeID == m.App().NodeID() {
+		return
+	}
+
+	if !m.ComponentDefault.UpdateMember(member) {
+		return
+	}
+
+	if m.isMaster() {
+		m.lastAtMap.Store(member.NodeID, ctime.Now().ToMillisecond())
+	}
+}
+
 // updateSubscribe handles incoming member update notifications.
-// Ignores updates from self to avoid echo loops.
+// Updates from self are ignored; updates for unknown members are ignored.
 func (m *ComponentMaster) updateSubscribe() {
 	err := m.subscribeConnect.Subscribe(m.updateSubject, func(msg *nats.Msg) {
 		member, err := m.bytes2Member(msg.Data)
@@ -493,11 +664,7 @@ func (m *ComponentMaster) updateSubscribe() {
 			return
 		}
 
-		if member.NodeID == m.App().NodeID() {
-			return
-		}
-
-		m.ComponentDefault.UpdateMember(member)
+		m.applyUpdate(member)
 	})
 	if err != nil {
 		clog.Warnf("[updateSubscribe] fail. subject = %s, err = %s", m.updateSubject, err)
@@ -506,8 +673,10 @@ func (m *ComponentMaster) updateSubscribe() {
 
 // --- Serialization helpers ---
 
-func (m *ComponentMaster) member2Bytes(member cfacade.IMember) ([]byte, error) {
-	return m.App().Serializer().Marshal(member)
+func (m *ComponentMaster) member2Bytes(member *cproto.Member) ([]byte, error) {
+	// Clone before marshaling: protobuf Marshal may mutate message-internal
+	// state, so the stored immutable member must not be marshaled directly.
+	return m.App().Serializer().Marshal(member.Clone())
 }
 
 func (m *ComponentMaster) bytes2Member(data []byte) (*cproto.Member, error) {
@@ -516,16 +685,27 @@ func (m *ComponentMaster) bytes2Member(data []byte) (*cproto.Member, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	if member.NodeID == "" || member.NodeType == "" {
+		return nil, fmt.Errorf("invalid member: nodeID or nodeType is empty")
+	}
+
 	return member, nil
 }
 
-// memberList2Bytes builds a MemberList proto from the current memberMap and serializes it.
+// memberList2Bytes builds a MemberList proto from snapshots of the current
+// memberMap and serializes it.
 func (m *ComponentMaster) memberList2Bytes() ([]byte, error) {
 	memberList := &cproto.MemberList{}
 	m.memberMap.Range(func(key, value any) bool {
-		memberList.List = append(memberList.List, value.(*cproto.Member))
+		member, ok := value.(*cproto.Member)
+		if !ok {
+			return true
+		}
+		memberList.List = append(memberList.List, member.Clone())
 		return true
 	})
+
 	return m.App().Serializer().Marshal(memberList)
 }
 
@@ -551,19 +731,6 @@ func (m *ComponentMaster) bytes2NodeID(data []byte) (string, error) {
 	return nodeIDProto.Value, nil
 }
 
-// OnStop closes the nats connects and stops the background goroutines.
-func (m *ComponentMaster) OnStop() {
-	if m.publishConnect != nil {
-		m.publishConnect.Close()
-	}
-	if m.subscribeConnect != nil {
-		m.subscribeConnect.Close()
-	}
-	if m.cancel != nil {
-		m.cancel()
-	}
-}
-
 // NewMemberWithApp creates a *cproto.Member populated from the application's node identity.
 // HeartbeatTimeout is read from the "cluster_heartbeat_timeout" setting (default 3s).
 func NewMemberWithApp(app cfacade.IApplication) *cproto.Member {
@@ -573,7 +740,6 @@ func NewMemberWithApp(app cfacade.IApplication) *cproto.Member {
 		NodeID:           app.NodeID(),
 		NodeType:         app.NodeType(),
 		Address:          app.RpcAddress(),
-		LastAt:           ctime.Now().ToMillisecond(),
 		HeartbeatTimeout: clusterHeartbeatTimeout,
 		Settings:         make(map[string]string),
 	}

@@ -2,7 +2,8 @@
 //
 // This file defines the component system:
 //   - IComponent: named pluggable unit with lifecycle hooks
-//   - IComponentLifecycle: Set → Init → OnAfterInit (startup), OnBeforeStop → OnStop (shutdown)
+//   - IComponentLifecycle: Set → Init → OnAfterInit → OnRunning (startup),
+//     OnBeforeStop → OnStop (shutdown)
 //   - Component: embeddable base with no-op lifecycle stubs
 package cherryFacade
 
@@ -10,18 +11,19 @@ type (
 	// IComponent is a named, lifecycle-aware unit registered with the Application.
 	// Components are initialized in registration order and stopped in reverse order.
 	IComponent interface {
-		Name() string            // unique name within the Application
-		App() IApplication       // the owning Application
+		Name() string      // unique name within the Application
+		App() IApplication // the owning Application
 		IComponentLifecycle
 	}
 
 	// IComponentLifecycle defines the startup and shutdown hooks for a component.
-	// Startup: Set(app) → Init() → OnAfterInit()
+	// Startup: Set(app) → Init() → OnAfterInit() → OnRunning()
 	// Shutdown: OnBeforeStop() → OnStop()
 	IComponentLifecycle interface {
 		Set(app IApplication) // receive the owning Application reference
 		Init()                // initialise internal state
 		OnAfterInit()         // called after ALL components have been Init'd
+		OnRunning()           // called once after the application reaches running state
 		OnBeforeStop()        // called before shutdown begins
 		OnStop()              // release resources
 	}
@@ -60,6 +62,13 @@ func (*Component) Init() {
 // OnAfterInit is called after ALL components have been Init'd.
 // Override to access other components via p.App().Find(...).
 func (*Component) OnAfterInit() {
+}
+
+// OnRunning is called once after the application reaches running state, i.e.
+// after every component's Init/OnAfterInit and the frontend parser load. It runs
+// on the main goroutine in registration order; implementations should not block
+// for long (start goroutines/timers instead).
+func (*Component) OnRunning() {
 }
 
 // OnBeforeStop is called before shutdown begins.

@@ -37,6 +37,7 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
    - Registers the parser's connectors as components when `netParser` is set.
    - Runs `Set → Init → OnAfterInit` for every component in registration order.
    - Frontend without a parser panics; otherwise `netParser.Load(app)` assembles connectors, sessions and agent Actors.
+   - Sets the application to running, then calls `OnRunning()` for every component in registration order.
    - Blocks until a signal or `Shutdown()`.
 4. Shutdown: `OnShutdown` callbacks run first, then components in reverse registration order through `OnBeforeStop`, then `OnStop`.
 
@@ -45,6 +46,7 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 - Actor path format: `{nodeID}.{actorID}` or `{nodeID}.{actorID}.{childID}`
 - Component `Name()` must be globally unique; `Application.Register()` is ignored after startup, and duplicate names log an error and are skipped
 - `actor_component`, `cluster_component` and `discovery_component` are registered automatically — never register them manually
+- `OnRunning()` runs on the main goroutine after the application reaches running state; keep it non-blocking (start goroutines/timers). It is a no-op on the embedded `Component` base, so embedders remain source-compatible.
 - `Application.Startup()` blocks until shutdown, not "init and return"
 - `Message` is a plain GC-managed object: `GetMessage()` → fill fields → `PostLocal/PostRemote`. No pooling or explicit release. Use `Clone()` when delivering one message to multiple targets
 - Actor hooks `OnLocalReceived` / `OnRemoteReceived` return `(next, invoke)`:
@@ -61,7 +63,7 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 - **net/actor/** — execution kernel. `CreateActor()` starts a goroutine; `Call()` / `CallWait()` dispatch locally or via Cluster. Defaults live in `NewSystem()`: `callTimeout=3s`, `arrivalTimeOut=100ms`, `executionTimeout=100ms`. Tune with `NewSystem(opts ...Option)` or `AppBuilder.SetActorOptions(...)` (`WithCallTimeout`, `WithArrivalTimeout`, `WithExecutionTimeout`, `WithTimerTick`, `WithTimerHint`).
 - **net/cluster/** — wraps discovery + NATS for cross-node routing: `PublishLocal`, `PublishRemote`, `PublishRemoteType`, `RequestRemote`, `RequestSync`, `RequestReply`, `RawPublish`, `RawRequest`. Subjects are `cherry-{prefix}.{local|remote|remoteType|reply}.{nodeType}.{nodeID}`; the prefix comes from `cluster.nats.prefix` (default `node`).
 - **net/nats/** — `Connect` wrapper with per-connect state (`waiters`, `subs`, reply subject), reconnect/auth/timeout options and optional stats. `RequestSync()` uses a reply subject per connection, not a global one; disconnect clears all waiters. Pools `nats.Msg` and `time.Timer`.
-- **net/discovery/** — node discovery. `default` reads the profile file; `nats` uses master/worker heartbeats with a cancellable context for background goroutines; `etcd` is a stub pointing to the separate `components/etcd` repository. `ComponentDefault` is a reusable base with `memberMap` and add/update/remove listeners.
+- **net/discovery/** — node discovery. `default` reads the profile file; `nats` uses master/worker heartbeats with a cancellable context for background goroutines; `etcd` is a stub pointing to the separate `components/etcd` repository. `ComponentDefault` is a reusable base with `memberMap` and add/update/remove listeners. Stored members are immutable; read APIs return the stored member directly (lock-free, no copy) and callers must treat it as read-only. Writes are serialized by a mutex and replace entries with new immutable copies.
 - **net/parser/** — frontend access layer. Not just codec — it assembles connectors, creates sessions and agent Actors. `pomelo/` and `simple/` implementations.
 - **net/serializer/** — `Protobuf` (Application default) and `JSON`.
 - **profile/** — config loader with package-level global state. `Init` merges include files first, then the main config (main keys win). `GetDuration` is a `(*Config)` method returning a raw `time.Duration`; callers multiply by the intended unit.
@@ -83,6 +85,7 @@ Multiple Application instances in one process will conflict on these.
 - `Message` is not pooled and not reused; do not mutate it after posting unless you `Clone()` it first
 - `Target` must be a valid `node.actor[.child]` path — `Message.TargetPath()` returns nil for malformed paths
 - `net/nats/` reply subject is per-connection, not global. `RequestSync()` timeout leaves late-arriving replies discarded
+- Discovery read APIs return stored immutable members without copying; treat them as read-only and never mutate them (or their `Settings` maps)
 - `net/discovery/` nats mode relies on background goroutines; they are stopped through the component's context on shutdown
 - Child Actor lifecycle is tied to the parent, which calls `Exit()` (non-blocking) on shutdown; `System.Stop()` waits for every Actor goroutine, so a stuck child handler blocks process shutdown
 
