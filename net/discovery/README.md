@@ -17,6 +17,8 @@ IDiscovery (业务接口)
 | `nats` | NATS 主从发现 | 小规模多节点；单 master，无选举/故障转移 |
 | `etcd` | etcd lease + watch | 需要分布式一致性/较大规模，依赖 etcd |
 
+> `etcd` 组件不在本仓库注册（`discovery.go` 只注册 `default` 和 `nats`）。使用前需在业务代码中导入外部实现包，由该包自行注册；否则配置 `"mode": "etcd"` 会在取组件时直接 Fatal。
+
 ## Install
 
 ```go
@@ -116,7 +118,7 @@ NATS subject 格式：`cherry.<prefix>.discovery.<masterID>.<type>`
 |------|------|------|
 | register | Worker→Master | 注册请求，携带自身 Member 数据 |
 | add | Master→Worker | 新成员广播 |
-| update | 双向 | Settings 变更广播 |
+| update | 变更节点→所有节点 | Settings 变更广播（master 与 worker 都订阅，发布者自身忽略） |
 | remove | 双向 | 成员移除广播 |
 | heartbeat | Worker→Master | 心跳，Master 更新 lastAtMap（心跳时间）或回复 registerRequired 触发重新注册 |
 
@@ -148,13 +150,15 @@ discovery.OnRemoveMember(func(member IMember) {
 })
 ```
 
-> 所有查询接口返回的是内部**不可变成员**的只读视图（不加锁、不拷贝）。成员更新时会生成新对象并替换旧条目；请勿修改返回的 member 及其 `Settings` map，否则会破坏其他读协程看到的数据。
+> 所有查询接口返回的是内部**不可变成员**的只读视图（免锁读取，不复制 member 本身；`Map`/`ListByType` 返回新的容器，元素仍是内部成员的引用）。成员更新时会生成新对象并替换旧条目；请勿修改返回的 member 及其 `Settings` map，否则会破坏其他读协程看到的数据。
 >
 > listener 回调在锁外执行，事件可能在后续变更之后才被观察到（例如 remove 通知与重新注册的 add 通知交错）。把事件当作提示；需要权威状态时重新调用 `GetMember`。
 
 ## 实现自定义后端
 
-### 方式一：直接实现 IDiscovery
+### 方式一：直接实现 IDiscoveryComponent
+
+`Register()` 接收的是 `IDiscoveryComponent`（即 `IComponent + IDiscovery`）。嵌入 `cfacade.Component` 可获得 `Name/Set/Init/OnRunning/OnStop` 等生命周期方法的默认实现，只需再实现 `IDiscovery` 的方法：
 
 ```go
 type MyDiscovery struct {
@@ -165,6 +169,8 @@ func (m *MyDiscovery) Mode() string { return "my-mode" }
 func (m *MyDiscovery) Init() { /* ... */ }
 // ... 实现 IDiscovery 全部方法
 ```
+
+> `Register()` 在组件为 nil 或 `Mode()` 返回空字符串时会直接 `log.Fatal`。
 
 ### 方式二：组合 ComponentDefault
 
@@ -221,9 +227,9 @@ func init() {
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| cluster_heartbeat_interval | int（秒） | 1 | worker 心跳间隔；会自动约束为 `timeout >= 3 × interval` |
+| cluster_heartbeat_interval | int（秒） | 1 | worker 心跳间隔；当 `interval × 2 >= timeout` 时会自动下调到 `timeout / 3`（最小 1 秒） |
 | cluster_heartbeat_timeout | int（秒） | 3 | master 判定节点超时的时长 |
 
 ### cluster.etcd (etcd 模式，独立仓库)
 
-见 [components/etcd](https://github.com/cherry-game/components/tree/master/etcd)
+`etcd` 组件不在本仓库注册，需在业务代码中导入外部实现包完成自注册，否则 `mode: etcd` 会在启动时报错。配置见 [components/etcd](https://github.com/cherry-game/components/tree/master/etcd)
