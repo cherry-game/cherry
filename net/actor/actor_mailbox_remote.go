@@ -171,7 +171,7 @@ func (p *remoteMailBox) replyResponse(m *cfacade.Message, rsp *cproto.Response) 
 	}
 
 	if app == nil || app.Cluster() == nil {
-		clog.Warnf("[replyResponse] cluster is nil, drop reply. [source = %s, target = %s, reqID = %s]",
+		clog.Warnf("Cluster is nil, drop reply. [source = %s, target = %s, reqID = %s]",
 			m.Source, m.Target, m.ReqID)
 		return
 	}

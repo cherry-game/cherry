@@ -399,7 +399,7 @@ func (p *Actor) PostEvent(data cfacade.IEventData) {
 }
 
 func (*Actor) OnLocalInvokeError(m *cfacade.Message, err error) {
-	clog.Warnf("[OnLocalInvokeError] source=%s, target=%s, func=%s, err = %v",
+	clog.Warnf("Source=%s, target=%s, func=%s, err = %v",
 		m.Source,
 		m.Target,
 		m.FuncName,
@@ -408,7 +408,7 @@ func (*Actor) OnLocalInvokeError(m *cfacade.Message, err error) {
 }
 
 func (*Actor) OnRemoteInvokeError(m *cfacade.Message, err error) {
-	clog.Warnf("[OnRemoteInvokeError] source=%s, target=%s, func=%s, err = %v",
+	clog.Warnf("Source=%s, target=%s, func=%s, err = %v",
 		m.Source,
 		m.Target,
 		m.FuncName,
@@ -417,7 +417,7 @@ func (*Actor) OnRemoteInvokeError(m *cfacade.Message, err error) {
 }
 
 func (*Actor) OnEventInvokeError(data cfacade.IEventData, err error) {
-	clog.Warnf("[OnEventInvokeError] event=%s, err = %v",
+	clog.Warnf("Event data=%s, err = %v",
 		data.Name(),
 		err,
 	)
@@ -425,7 +425,7 @@ func (*Actor) OnEventInvokeError(data cfacade.IEventData, err error) {
 
 func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System) (*Actor, error) {
 	if strings.TrimSpace(actorID) == "" {
-		clog.Error("[newActor] actor id is nil.")
+		clog.Error("Actor id is nil.")
 		return nil, cerror.ActorIDIsNil
 	}
 

@@ -118,7 +118,7 @@ func (p *Actor) response(rsp *cproto.PomeloResponse) {
 	agent, found := GetAgentWithSID(rsp.Sid)
 	if !found {
 		if clog.PrintLevel(zapcore.DebugLevel) {
-			clog.Debugf("[response] Not found agent. [rsp = %+v]", rsp)
+			clog.Debugf("Not found agent. [rsp = %+v]", rsp)
 		}
 		return
 	}

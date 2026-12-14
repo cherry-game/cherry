@@ -43,7 +43,7 @@ func (p *ActorBase) Kick(session *cproto.Session, reason any, closed bool) {
 func Response(iActor cfacade.IActor, agentPath string, mid uint32, v any) {
 	data, err := iActor.App().Serializer().Marshal(v)
 	if err != nil {
-		clog.Warnf("[Response] Marshal error. agentPath = %s, v = %+v", agentPath, v)
+		clog.Warnf("Marshal error. agentPath = %s, v = %+v", agentPath, v)
 		return
 	}
 
@@ -68,13 +68,13 @@ func ResponseCode(iActor cfacade.IActor, agentPath string, mid uint32, statusCod
 // Push serializes the payload and pushes it to targetPath.
 func Push(iActor cfacade.IActor, agentPath, route string, v any) {
 	if route == "" {
-		clog.Warnf("[Push] route value error. agentPath = %s, route = %s", agentPath, route)
+		clog.Warnf("Route value error. agentPath = %s, route = %s", agentPath, route)
 		return
 	}
 
 	data, err := iActor.App().Serializer().Marshal(v)
 	if err != nil {
-		clog.Warnf("[Push] Marshal error. agentPath = %s, route = %s, v = %+v", agentPath, route, v)
+		clog.Warnf("Marshal error. agentPath = %s, route = %s, v = %+v", agentPath, route, v)
 		return
 	}
 
@@ -90,7 +90,7 @@ func Push(iActor cfacade.IActor, agentPath, route string, v any) {
 func Kick(iActor cfacade.IActor, agentPath string, reason any, closed bool) {
 	data, err := iActor.App().Serializer().Marshal(reason)
 	if err != nil {
-		clog.Warnf("[Kick] Marshal error. agentPath = %s, reason = %+v", agentPath, reason)
+		clog.Warnf("Marshal error. agentPath = %s, reason = %+v", agentPath, reason)
 		return
 	}
 

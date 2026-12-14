@@ -35,7 +35,7 @@ func (p *Packet) SetData(data []byte) {
 
 // String represents the Packet's in text mode.
 func (p *Packet) String() string {
-	return fmt.Sprintf("packet type: %s, length: %d, data: %s", TypeName(p.typ), p.len, string(p.data))
+	return fmt.Sprintf("Packet type: %s, length: %d, data: %s", TypeName(p.typ), p.len, string(p.data))
 }
 
 func Decode(data []byte) ([]*Packet, error) {

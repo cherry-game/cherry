@@ -12,7 +12,7 @@ type Base struct {
 // It panics if a is nil; newActor always passes a non-nil Actor.
 func (p *Base) load(a *Actor) {
 	if a == nil {
-		panic("cherry actor: Base.load requires a non-nil Actor")
+		panic("Base.load requires a non-nil Actor")
 	}
 
 	p.Actor = a
@@ -21,7 +21,7 @@ func (p *Base) load(a *Actor) {
 // AliasID returns the Actor ID this handler is registered under.
 // Business Actors must override it; the base implementation panics on purpose.
 func (*Base) AliasID() string {
-	panic("cherry actor: AliasID is not implemented")
+	panic("AliasID is not implemented")
 }
 
 // OnInit is called once before the Actor starts processing messages.

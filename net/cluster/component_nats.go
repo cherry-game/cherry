@@ -82,7 +82,7 @@ func (p *Component) OnStop() {
 func (p *Component) loadNatsConfig() {
 	natsConfig := cprofile.GetConfig("cluster").GetConfig("nats")
 	if natsConfig.LastError() != nil {
-		panic("cluster->nats config not found.")
+		panic("Cluster->nats config not found.")
 	}
 
 	p.prefix = natsConfig.GetString("prefix", "node")
@@ -113,7 +113,7 @@ func (p *Component) localProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
 		if err := msg.Unmarshal(natsMsg.Data); err != nil {
-			clog.Warnf("[localProcess] Unmarshal fail. [subject = %s, dataLen = %d, err = %s]",
+			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %s]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
 				err,
@@ -126,7 +126,7 @@ func (p *Component) localProcess() {
 
 	err := p.subscribeConnect.Subscribe(p.localSubject, process)
 	if err != nil {
-		clog.Errorf("[localProcess] Create subscribe fail. [subject = %s, err = %v]",
+		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.localSubject,
 			err,
 		)
@@ -137,7 +137,7 @@ func (p *Component) remoteProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
 		if err := msg.Unmarshal(natsMsg.Data); err != nil {
-			clog.Warnf("[remoteProcess] Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
+			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
 				err,
@@ -155,7 +155,7 @@ func (p *Component) remoteProcess() {
 
 	err := p.subscribeConnect.Subscribe(p.remoteSubject, process)
 	if err != nil {
-		clog.Errorf("[remoteProcess] Create subscribe fail. [subject = %s, err = %v]",
+		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.remoteSubject,
 			err,
 		)
@@ -166,7 +166,7 @@ func (p *Component) remoteTypeProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
 		if err := msg.Unmarshal(natsMsg.Data); err != nil {
-			clog.Warnf("[remoteTypeProcess] Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
+			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
 				err,
@@ -179,7 +179,7 @@ func (p *Component) remoteTypeProcess() {
 
 	err := p.subscribeConnect.Subscribe(p.remoteNodeTypeSubject, process)
 	if err != nil {
-		clog.Errorf("[remoteTypeProcess] Create subscribe fail. [subject = %s, err = %v]",
+		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.remoteSubject,
 			err,
 		)
@@ -189,13 +189,13 @@ func (p *Component) remoteTypeProcess() {
 func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("[PublishLocal] NodeID not found in discovery. [nodeID = %s]", nodeID)
+		clog.Warnf("NodeID not found in discovery. [nodeID = %s]", nodeID)
 		return cerror.DiscoveryNotFoundNode
 	}
 
 	bytes, err := msg.Marshal()
 	if err != nil {
-		clog.Warnf("[PublishLocal] Marshal error. [nodeID = %s, err = %v]",
+		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
 			nodeID,
 			err,
 		)
@@ -206,7 +206,7 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 	subject := p.GetLocalSubject(p.prefix, nodeType, nodeID)
 	err = p.publishConnect.Publish(subject, bytes)
 	if err != nil {
-		clog.Warnf("[PublishLocal] Nats publish fail. [nodeID = %s, err = %v]",
+		clog.Warnf("Nats publish fail. [nodeID = %s, err = %v]",
 			nodeID,
 			err,
 		)
@@ -220,13 +220,13 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("[PublishRemote] NodeID not found in discovery. [nodeID = %s]", nodeID)
+		clog.Warnf("NodeID not found in discovery. [nodeID = %s]", nodeID)
 		return cerror.DiscoveryNotFoundNode
 	}
 
 	bytes, err := msg.Marshal()
 	if err != nil {
-		clog.Warnf("[PublishRemote] Marshal error. [nodeID = %s, err = %v]",
+		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
 			nodeID,
 			err,
 		)
@@ -237,7 +237,7 @@ func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 	subject := p.GetRemoteSubject(p.prefix, nodeType, nodeID)
 	err = p.publishConnect.Publish(subject, bytes)
 	if err != nil {
-		clog.Warnf("[PublishRemote] Nats publish fail. [nodeID = %s, err = %v]",
+		clog.Warnf("Nats publish fail. [nodeID = %s, err = %v]",
 			nodeID,
 			err,
 		)
@@ -261,7 +261,7 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 
 	bytes, err := msg.Marshal()
 	if err != nil {
-		clog.Warnf("[PublishRemoteType] Marshal error. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Marshal error. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeType,
 			subject,
 			msg.Source,
@@ -275,7 +275,7 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 
 	err = p.publishConnect.Publish(subject, bytes)
 	if err != nil {
-		clog.Warnf("[PublishRemoteType] Nats publish fail. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Nats Publish fail. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeType,
 			subject,
 			msg.Source,
@@ -293,7 +293,7 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout ...time.Duration) ([]byte, int32) {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("[RequestRemote] NodeID not found in discovery. [nodeID = %s, source = %s, target = %s, funcName = %s]",
+		clog.Warnf("NodeID not found in discovery. [nodeID = %s, source = %s, target = %s, funcName = %s]",
 			nodeID,
 			msg.Source,
 			msg.Target,
@@ -305,7 +305,7 @@ func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout .
 
 	reqBytes, err := msg.Marshal()
 	if err != nil {
-		clog.Warnf("[RequestRemote] Marshal fail. [nodeID = %s, source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Marshal fail. [nodeID = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeID,
 			msg.Source,
 			msg.Target,
@@ -321,7 +321,7 @@ func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout .
 
 	natsData, err := p.RequestSync(subject, reqBytes, timeout...)
 	if err != nil {
-		clog.Warnf("[RequestRemote] Nats request fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Nats request fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeID,
 			subject,
 			msg.Source,
@@ -335,7 +335,7 @@ func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout .
 
 	rsp := &cproto.Response{}
 	if err = proto.Unmarshal(natsData, rsp); err != nil {
-		clog.Warnf("[RequestRemote] unmarshal fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, rsp = %v, err = %v]",
+		clog.Warnf("Unmarshal fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, rsp = %v, err = %v]",
 			nodeID,
 			subject,
 			msg.Source,

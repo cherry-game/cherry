@@ -58,15 +58,15 @@ func New() Message {
 }
 
 func (t *Message) String() string {
-	return fmt.Sprintf(
-		"Type: %s, ID: %d, Route: %s, RouteCompressed: %t, Data: %v, BodyLength: %d, Error:%v",
+	return fmt.Sprintf("Type: %s, ID: %d, Route: %s, RouteCompressed: %t, Data: %v, BodyLength: %d, Error:%v",
 		t.Type.String(),
 		t.ID,
 		t.Route,
 		t.routeCompressed,
 		t.Data,
 		len(t.Data),
-		t.Error)
+		t.Error,
+	)
 }
 
 // Encode marshals message to binary format. Different message types is corresponding to

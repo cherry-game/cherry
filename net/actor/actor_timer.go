@@ -128,7 +128,7 @@ func (p *actorTimer) RemoveAll() {
 // unstarted.
 func (p *actorTimer) newTimerHandle(delay time.Duration, fn func(), once bool) ITimerHandle {
 	if delay < ctimeWheel.DefaultTick || fn == nil {
-		clog.Warnf("[Timer] parameter error. delay = %+v", delay)
+		clog.Warnf("Parameter error. delay = %+v", delay)
 		return nil
 	}
 
@@ -154,7 +154,7 @@ func (p *actorTimer) invoke(timerID uint64) {
 
 	defer func() {
 		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] Timer invoke panic. [timerID = %d, panic = %v]",
+			clog.Errorf("Timer invoke panic. [path = %s, timerID = %d, panic = %v]",
 				p.thisActor.Path(),
 				timerID,
 				rev,

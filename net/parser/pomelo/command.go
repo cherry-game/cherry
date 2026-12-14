@@ -186,7 +186,7 @@ func HandshakeACKCommand(agent *Agent, _ *ppacket.Packet) {
 	agent.SetState(AgentWorking)
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
-		clog.Debugf("[sid = %s,uid = %d] request handshakeACK. [address = %s]",
+		clog.Debugf("[sid = %s,uid = %d] Request handshakeACK. [address = %s]",
 			agent.SID(),
 			agent.UID(),
 			agent.RemoteAddr(),

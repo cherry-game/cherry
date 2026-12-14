@@ -51,12 +51,12 @@ func NewTCP(address string, opts ...Option) *TCPConnector {
 func (t *TCPConnector) Start() {
 	listener, err := t.GetListener(t.certFile, t.keyFile, t.address)
 	if err != nil {
-		clog.Fatalf("failed to listen: %s", err)
+		clog.Fatalf("Failed to listen: %s", err)
 	}
 
-	clog.Infof("Tcp connector listening at Address %s", t.address)
+	clog.Infof("TCP connector listening at Address %s", t.address)
 	if t.certFile != "" || t.keyFile != "" {
-		clog.Infof("certFile = %s, keyFile = %s", t.certFile, t.keyFile)
+		clog.Infof("CertFile = %s, keyFile = %s", t.certFile, t.keyFile)
 	}
 
 	t.Connector.Start()

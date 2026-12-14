@@ -31,6 +31,9 @@ type Config struct {
 	TimeFormat string `json:"time_format"`
 	// PrintCaller enables the caller file:line annotation on every log line.
 	PrintCaller bool `json:"print_caller"`
+	// PrintFunction enables the caller function name on every log line. The
+	// recorded name is trimmed to its short form (package leaf + symbol).
+	PrintFunction bool `json:"print_function"`
 	// RotationTime is the file rotation interval in seconds.
 	RotationTime int `json:"rotation_time"`
 	// FileLinkPath is the fixed symlink / shortcut name pointing to the current log file.
@@ -54,6 +57,7 @@ var defaultConfig = Config{
 	MaxAge:          7,                           // keep rotated files for 7 days
 	TimeFormat:      "15:04:05.000",              // time with milliseconds
 	PrintCaller:     true,                        // include caller file:line
+	PrintFunction:   true,                        // include caller function name
 	RotationTime:    86400,                       // rotate every 86400 seconds (1 day)
 	FileLinkPath:    "logs/debug.log",            // symlink to current log file
 	FilePathFormat:  "logs/debug_%Y%m%d%H%M.log", // rotated file naming pattern
@@ -78,6 +82,7 @@ func NewConfig(jsonConfig cfacade.ProfileJSON) (*Config, error) {
 		MaxAge:          jsonConfig.GetInt("max_age", defaultConfig.MaxAge),
 		TimeFormat:      jsonConfig.GetString("time_format", defaultConfig.TimeFormat),
 		PrintCaller:     jsonConfig.GetBool("print_caller", defaultConfig.PrintCaller),
+		PrintFunction:   jsonConfig.GetBool("print_function", defaultConfig.PrintFunction),
 		RotationTime:    jsonConfig.GetInt("rotation_time", defaultConfig.RotationTime),
 		FileLinkPath:    jsonConfig.GetString("file_link_path", defaultConfig.FileLinkPath),
 		FilePathFormat:  jsonConfig.GetString("file_path_format", defaultConfig.FilePathFormat),

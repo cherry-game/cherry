@@ -1,6 +1,7 @@
 package cherryLogger
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +236,64 @@ func TestNewConfig_Defaults(t *testing.T) {
 	if c.IncludeStdout || c.IncludeStderr {
 		t.Errorf("default extra writers should be off")
 	}
+	if !c.PrintCaller || !c.PrintFunction {
+		t.Errorf("default caller/function flags should be on: caller=%v function=%v", c.PrintCaller, c.PrintFunction)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Caller function name
+// ---------------------------------------------------------------------------
+
+func TestShortFunctionName(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"main.main", "main"},
+		{"github.com/cherry-game/cherry.(*Application).Startup", "Startup"},
+		{"github.com/cherry-game/cherry/net/actor.(*System).callWaitSameNode", "callWaitSameNode"},
+		{"github.com/cherry-game/cherry/logger.init.func1", "func1"},
+		{"noDot", "noDot"},
+	}
+	for _, tt := range tests {
+		if got := shortFunctionName(tt.in); got != tt.want {
+			t.Errorf("shortFunctionName(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestTrimFunctionNameCore(t *testing.T) {
+	var buf bytes.Buffer
+	cfg := zapcore.EncoderConfig{
+		MessageKey:  "msg",
+		FunctionKey: "func",
+		LineEnding:  zapcore.DefaultLineEnding,
+	}
+
+	core := newTrimFunctionNameCore(zapcore.NewCore(
+		zapcore.NewJSONEncoder(cfg),
+		zapcore.AddSync(&buf),
+		zapcore.DebugLevel,
+	))
+
+	entry := zapcore.Entry{
+		Level:   zapcore.InfoLevel,
+		Message: "test",
+		Caller: zapcore.EntryCaller{
+			Defined:  true,
+			Function: "github.com/cherry-game/cherry/net/actor.(*System).callWaitSameNode",
+		},
+	}
+
+	if err := core.Write(entry, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(buf.String(), `"func":"callWaitSameNode"`) {
+		t.Fatalf("function name was not trimmed: %s", buf.String())
+	}
 }
 
 func TestConfig_TimeEncoder(t *testing.T) {
@@ -256,26 +315,26 @@ func TestConfig_TimeEncoder(t *testing.T) {
 
 type testPrimitiveArrayEncoder struct{ appended []string }
 
-func (t *testPrimitiveArrayEncoder) AppendBool(bool)                  {}
-func (t *testPrimitiveArrayEncoder) AppendByteString([]byte)          {}
-func (t *testPrimitiveArrayEncoder) AppendComplex128(complex128)      {}
-func (t *testPrimitiveArrayEncoder) AppendComplex64(complex64)        {}
-func (t *testPrimitiveArrayEncoder) AppendDuration(d time.Duration)     {}
-func (t *testPrimitiveArrayEncoder) AppendFloat64(f float64)           {}
-func (t *testPrimitiveArrayEncoder) AppendFloat32(f float32)           {}
-func (t *testPrimitiveArrayEncoder) AppendInt(i int)                   {}
-func (t *testPrimitiveArrayEncoder) AppendInt64(i int64)               {}
-func (t *testPrimitiveArrayEncoder) AppendInt32(i int32)               {}
-func (t *testPrimitiveArrayEncoder) AppendInt16(i int16)               {}
-func (t *testPrimitiveArrayEncoder) AppendInt8(i int8)                 {}
-func (t *testPrimitiveArrayEncoder) AppendString(s string)             { t.appended = append(t.appended, s) }
-func (t *testPrimitiveArrayEncoder) AppendTime(tm time.Time)           {}
-func (t *testPrimitiveArrayEncoder) AppendUint(uint)                  {}
-func (t *testPrimitiveArrayEncoder) AppendUint64(uint64)              {}
-func (t *testPrimitiveArrayEncoder) AppendUint32(uint32)              {}
-func (t *testPrimitiveArrayEncoder) AppendUint16(uint16)              {}
-func (t *testPrimitiveArrayEncoder) AppendUint8(uint8)                {}
-func (t *testPrimitiveArrayEncoder) AppendUintptr(uintptr)            {}
+func (t *testPrimitiveArrayEncoder) AppendBool(bool)                {}
+func (t *testPrimitiveArrayEncoder) AppendByteString([]byte)        {}
+func (t *testPrimitiveArrayEncoder) AppendComplex128(complex128)    {}
+func (t *testPrimitiveArrayEncoder) AppendComplex64(complex64)      {}
+func (t *testPrimitiveArrayEncoder) AppendDuration(d time.Duration) {}
+func (t *testPrimitiveArrayEncoder) AppendFloat64(f float64)        {}
+func (t *testPrimitiveArrayEncoder) AppendFloat32(f float32)        {}
+func (t *testPrimitiveArrayEncoder) AppendInt(i int)                {}
+func (t *testPrimitiveArrayEncoder) AppendInt64(i int64)            {}
+func (t *testPrimitiveArrayEncoder) AppendInt32(i int32)            {}
+func (t *testPrimitiveArrayEncoder) AppendInt16(i int16)            {}
+func (t *testPrimitiveArrayEncoder) AppendInt8(i int8)              {}
+func (t *testPrimitiveArrayEncoder) AppendString(s string)          { t.appended = append(t.appended, s) }
+func (t *testPrimitiveArrayEncoder) AppendTime(tm time.Time)        {}
+func (t *testPrimitiveArrayEncoder) AppendUint(uint)                {}
+func (t *testPrimitiveArrayEncoder) AppendUint64(uint64)            {}
+func (t *testPrimitiveArrayEncoder) AppendUint32(uint32)            {}
+func (t *testPrimitiveArrayEncoder) AppendUint16(uint16)            {}
+func (t *testPrimitiveArrayEncoder) AppendUint8(uint8)              {}
+func (t *testPrimitiveArrayEncoder) AppendUintptr(uintptr)          {}
 
 func TestConfig_EnableWriteFile_AutoDefaults(t *testing.T) {
 	config := defaultConfig

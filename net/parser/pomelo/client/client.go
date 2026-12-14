@@ -331,14 +331,14 @@ func (p *Client) handleData() {
 func (p *Client) processMessage(msg *pomeloMessage.Message) {
 	defer func() {
 		if r := recover(); r != nil {
-			clog.Errorf("[%s] recover in executor. %s", p.TagName, string(debug.Stack()))
+			clog.Errorf("[%s] Recover in executor. %s", p.TagName, string(debug.Stack()))
 		}
 	}()
 
 	if msg.Type == pomeloMessage.Response {
 		value, found := p.responseMaps.LoadAndDelete(msg.ID)
 		if !found {
-			clog.Warnf("callback not found. [msg = %v]", msg)
+			clog.Warnf("Callback not found. [msg = %v]", msg)
 			return
 		}
 
@@ -365,7 +365,7 @@ func (p *Client) processMessage(msg *pomeloMessage.Message) {
 func (p *Client) getPackets() ([]*pomeloPacket.Packet, error) {
 	packets, isBreak, err := pomeloPacket.Read(p.conn)
 	if err != nil {
-		clog.Errorf("[%s] error decoding packet from server: %s", p.TagName, err.Error())
+		clog.Errorf("[%s] Error decoding packet from server: %s", p.TagName, err.Error())
 	}
 
 	if isBreak {
@@ -380,7 +380,7 @@ func (p *Client) getPackets() ([]*pomeloPacket.Packet, error) {
 func (p *Client) Send(msgType pomeloMessage.Type, route string, val interface{}) (uint, error) {
 	data, err := p.serializer.Marshal(val)
 	if err != nil {
-		return 0, cerr.Errorf("serializer error.[route = %s, val =%v]", route, val)
+		return 0, cerr.Errorf("Serializer error. [route = %s, val =%v]", route, val)
 	}
 
 	m := &pomeloMessage.Message{

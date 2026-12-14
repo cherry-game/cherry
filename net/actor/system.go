@@ -86,7 +86,7 @@ func (p *System) Name() string {
 func (p *System) OnAfterInit() {
 	for _, actor := range p.actorHandlers {
 		if _, err := p.CreateActor(actor.AliasID(), actor); err != nil {
-			clog.Errorf("[OnAfterInit] create actor fail. actorID = %s, err = %v", actor.AliasID(), err)
+			clog.Errorf("Create actor fail. actorID = %s, err = %v", actor.AliasID(), err)
 		}
 	}
 }
@@ -126,9 +126,9 @@ func (p *System) Stop() {
 		return true
 	})
 
-	clog.Info("[OnStop] actor system stopping!")
+	clog.Info("Actor system stopping!")
 	p.wg.Wait()
-	clog.Info("[OnStop] actor system stopped!")
+	clog.Info("Actor system stopped!")
 }
 
 // GetIActor returns IActor by actor ID
@@ -159,7 +159,7 @@ func (p *System) GetChildActor(actorID, childID string) (*Actor, bool) {
 func (p *System) GetActorWithPath(path string) (*Actor, bool) {
 	actorPath, err := cfacade.ToActorPath(path)
 	if err != nil {
-		clog.Warnf("[GetActorWithPath] Actor path is error. path = %s, err = %v", path, err)
+		clog.Warnf("Actor path is error. path = %s, err = %v", path, err)
 		return nil, false
 	}
 
@@ -213,7 +213,7 @@ func (p *System) resolveCallTarget(target, funcName string) (*cfacade.ActorPath,
 func (p *System) Call(source, target, funcName string, arg any) int32 {
 	targetPath, err := p.resolveCallTarget(target, funcName)
 	if err != nil {
-		clog.Warnf("[Call] invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
 			target,
 			funcName,
@@ -225,14 +225,14 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 	if targetPath.NodeID != "" && targetPath.NodeID != p.NodeID() {
 		remoteMsg, errCode := p.buildClusterMessage(source, target, funcName, arg)
 		if ccode.IsFail(errCode) {
-			clog.Warnf("[Call] Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
+			clog.Warnf("Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
 			return errCode
 		}
 
 		// PublishRemote serializes and publishes remoteMsg.
 		err := p.App().Cluster().PublishRemote(targetPath.NodeID, remoteMsg)
 		if err != nil {
-			clog.Warnf("[Call] Publish remote fail. [source = %s, target = %s, funcName = %s, err = %v]",
+			clog.Warnf("Publish remote fail. [source = %s, target = %s, funcName = %s, err = %v]",
 				source,
 				target,
 				funcName,
@@ -248,7 +248,7 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 		remoteMsg.Args = arg
 
 		if !p.PostRemote(remoteMsg) {
-			clog.Warnf("[Call] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
 			return ccode.ActorInvokeRemoteError
 		}
 	}
@@ -260,7 +260,7 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 func (p *System) CallWait(source, target, funcName string, arg, reply any) int32 {
 	sourcePath, err := cfacade.ToActorPath(source)
 	if err != nil {
-		clog.Warnf("[CallWait] Source path error. [source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Source path error. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
 			target,
 			funcName,
@@ -271,7 +271,7 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 
 	targetPath, err := p.resolveCallTarget(target, funcName)
 	if err != nil {
-		clog.Warnf("[CallWait] invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
+		clog.Warnf("Invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
 			target,
 			funcName,
@@ -281,7 +281,7 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 	}
 
 	if source == target {
-		clog.Warnf("[CallWait] Source path is equal target. [source = %s, target = %s, funcName = %s]",
+		clog.Warnf("Source path is equal target. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
@@ -300,7 +300,7 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg, reply any) int32 {
 	remoteMsg, errCode := p.buildClusterMessage(source, target, funcName, arg)
 	if ccode.IsFail(errCode) {
-		clog.Warnf("[CallWait] Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
+		clog.Warnf("Marshal arg error. [targetPath = %s, error = %d]", target, errCode)
 		return errCode
 	}
 
@@ -315,7 +315,7 @@ func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg,
 	// rejects empty input, protobuf treats it as an empty message).
 	if reply != nil && len(rspData) > 0 {
 		if err := p.App().Serializer().Unmarshal(rspData, reply); err != nil {
-			clog.Warnf("[callWaitCrossNode] Unmarshal reply error. [targetPath = %s, error = %s]", target, err)
+			clog.Warnf("Unmarshal reply error. [targetPath = %s, error = %s]", target, err)
 			return ccode.ActorUnmarshalError
 		}
 	}
@@ -343,7 +343,7 @@ func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, sou
 		// parent's mailbox until the call timeout. Use Call or restructure the
 		// call flow instead.
 		if sourcePath.IsChild() && !targetPath.IsChild() {
-			clog.Warnf("[callWaitSameNode] child Actor cannot synchronously call its parent. [source = %s, target = %s, funcName = %s]",
+			clog.Warnf("Child Actor cannot synchronously call its parent. [source = %s, target = %s, funcName = %s]",
 				source,
 				target,
 				funcName,
@@ -357,11 +357,11 @@ func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, sou
 		}
 
 		if !childActor.PostRemote(message) {
-			clog.Warnf("[callWaitSameNode] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
 			return ccode.ActorInvokeRemoteError
 		}
 	} else if !p.PostRemote(message) {
-		clog.Warnf("[callWaitSameNode] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+		clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
 		return ccode.ActorInvokeRemoteError
 	}
 
@@ -377,7 +377,7 @@ func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, sou
 // Cross-node replies are decoded directly in callWaitCrossNode.
 func (p *System) handleCallWaitSameNodeResult(result any, source, target, funcName string, reply any) int32 {
 	if result == nil {
-		clog.Warnf("[handleCallWaitSameNodeResult] Response is nil. [source = %s, target = %s, funcName = %s]",
+		clog.Warnf("Reply result is nil. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
@@ -387,7 +387,7 @@ func (p *System) handleCallWaitSameNodeResult(result any, source, target, funcNa
 
 	rsp, ok := result.(*cproto.Response)
 	if !ok || rsp == nil {
-		clog.Warnf("[handleCallWaitSameNodeResult] Response is nil. [source = %s, target = %s, funcName = %s]",
+		clog.Warnf("cproto.Response is nil. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
@@ -404,7 +404,7 @@ func (p *System) handleCallWaitSameNodeResult(result any, source, target, funcNa
 	// rejects empty input, protobuf treats it as an empty message).
 	if reply != nil && len(rsp.Data) > 0 {
 		if err := p.App().Serializer().Unmarshal(rsp.Data, reply); err != nil {
-			clog.Warnf("[handleCallWaitSameNodeResult] Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
+			clog.Warnf("Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
 				source,
 				target,
 				funcName,
@@ -424,7 +424,7 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 	}
 
 	if len(funcName) < 1 {
-		clog.Warnf("[CallType] FuncName error. [nodeType = %s, actorID = %s, funcName = %s]",
+		clog.Warnf("FuncName error. [nodeType = %s, actorID = %s, funcName = %s]",
 			nodeType,
 			actorID,
 			funcName,
@@ -434,7 +434,7 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 
 	argsBytes, errCode := p.marshalArg(arg)
 	if ccode.IsFail(errCode) {
-		clog.Warnf("[CallType] Marshal arg error. [nodeType = %s, actorID = %s, funcName = %s, error = %d]",
+		clog.Warnf("Marshal arg error. [nodeType = %s, actorID = %s, funcName = %s, error = %d]",
 			nodeType,
 			actorID,
 			funcName,
@@ -451,7 +451,7 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 	// PublishRemoteType serializes and publishes remoteMsg.
 	err := p.App().Cluster().PublishRemoteType(nodeType, remoteMsg)
 	if err != nil {
-		clog.Warnf("[CallType] Publish remote fail. [nodeType = %s, actorID = %s, funcName = %s, error = %v]",
+		clog.Warnf("PublishRemoteType remote fail. [nodeType = %s, actorID = %s, funcName = %s, error = %v]",
 			nodeType,
 			actorID,
 			funcName,
@@ -502,12 +502,12 @@ func (p *System) post(m *cfacade.Message, isRemote bool) bool {
 // PostEvent delivers an event to subscribed actors
 func (p *System) PostEvent(data cfacade.IEventData) {
 	if data == nil {
-		clog.Error("[PostEvent] Event is nil.")
+		clog.Error("Event is nil.")
 		return
 	}
 
 	if len(data.Name()) < 1 {
-		clog.Warnf("[PostEvent] Event name is empty. value = %v", data)
+		clog.Warnf("Event name is empty. value = %v", data)
 		return
 	}
 
@@ -541,7 +541,7 @@ func (p *System) PostEvent(data cfacade.IEventData) {
 
 		uniqueID, ok := value.(int64)
 		if !ok {
-			clog.Warnf("[PostEvent] UniqueID set error in actorEventMap. value = %v", value)
+			clog.Warnf("UniqueID set error in actorEventMap. value = %v", value)
 			return true
 		}
 

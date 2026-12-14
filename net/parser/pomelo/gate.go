@@ -23,7 +23,7 @@ type (
 // NewGate creates a pomelo frontend bound to the given application.
 func NewGate(app cfacade.IApplication) *Gate {
 	if app == nil {
-		panic("app is nil.")
+		panic("App is nil.")
 	}
 
 	gate := &Gate{

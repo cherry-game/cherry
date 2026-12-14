@@ -68,7 +68,7 @@ func (p *Connector) GetListener(certFile, keyFile, address string) (net.Listener
 
 	crt, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		clog.Fatalf("failed to listen: %s", err.Error())
+		clog.Fatalf("Failed to listen: %s", err.Error())
 	}
 
 	tlsCfg := &tls.Config{

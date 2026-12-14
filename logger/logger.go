@@ -42,8 +42,8 @@ func SetNodeLogger(node cfacade.INode) {
 	defaultManager.SetFileNameVar(KEY_NODE_TYPE, node.NodeType())
 	defaultManager.SetFileNameVar(KEY_NODE_ID, node.NodeID())
 
-	defaultManager.SetCommonField(KEY_NODE_TYPE, node.NodeType())
-	defaultManager.SetCommonField(KEY_NODE_ID, node.NodeID())
+	//defaultManager.SetCommonField(KEY_NODE_TYPE, node.NodeType())
+	//defaultManager.SetCommonField(KEY_NODE_ID, node.NodeID())
 
 	DefaultLogger = defaultManager.GetOrCreateLogger(refLoggerName, zap.AddCallerSkip(1))
 }

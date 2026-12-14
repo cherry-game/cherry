@@ -316,7 +316,7 @@ func (n *ComponentDefault) OnRemoveMember(listener cfacade.MemberListener) {
 // notified; use UpdateMember to replace an existing member.
 func (n *ComponentDefault) AddMember(member *cproto.Member) {
 	if member == nil || member.GetNodeID() == "" {
-		clog.Warnf("[discovery] ignore invalid member: %v", member)
+		clog.Warnf("Ignore invalid member: %v", member)
 		return
 	}
 
@@ -325,11 +325,11 @@ func (n *ComponentDefault) AddMember(member *cproto.Member) {
 	n.mutex.Unlock()
 
 	if isDuplicate {
-		clog.Debugf("Add Duplicate Member. [member = %s]", member)
+		clog.Debugf("Duplicate! [member = %s]", member)
 		return
 	}
 
-	clog.Debugf("Add Member. [ member = %s]", member)
+	clog.Debugf("Add [member = %s]", member)
 
 	n.notifyAddListeners(member)
 }
@@ -351,7 +351,7 @@ func (n *ComponentDefault) ReplaceMember(member *cproto.Member) bool {
 
 func (n *ComponentDefault) replaceExistingMember(member *cproto.Member, notify bool) bool {
 	if member == nil || member.NodeID == "" {
-		clog.Warnf("[discovery] ignore invalid member: %v", member)
+		clog.Warnf("Ignore invalid member: %v", member)
 		return false
 	}
 
@@ -403,7 +403,7 @@ func notifyMemberListeners(listeners []cfacade.MemberListener, member cfacade.IM
 		cutils.Try(func() {
 			listener(member)
 		}, func(errString string) {
-			clog.Errorf("[discovery] member listener panic: %s", errString)
+			clog.Errorf("Member listener panic: %s", errString)
 		})
 	}
 }

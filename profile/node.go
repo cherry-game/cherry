@@ -94,7 +94,7 @@ func GetNodeWithConfig(config *Config, nodeID string) (cfacade.INode, error) {
 		}
 	}
 
-	return nil, cerr.Errorf("nodeID %s not found", nodeID)
+	return nil, cerr.Errorf("NodeID = %s not found", nodeID)
 }
 
 // LoadNode looks up a node from the already-loaded global config.

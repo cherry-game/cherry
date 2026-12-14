@@ -126,7 +126,7 @@ func (p *mailbox) encodeArgs(fi *creflect.FuncInfo, index int, m *cfacade.Messag
 	if index >= len(fi.InArgs) {
 		return &cerror.ActorInvokeEncodeArgsError{
 			FuncName: m.FuncName,
-			Err: cerror.Errorf("index out of bounds. [index = %d, len = %d]",
+			Err: cerror.Errorf("Index out of bounds. [index = %d, len = %d]",
 				index,
 				len(fi.InArgs),
 			),
@@ -137,7 +137,7 @@ func (p *mailbox) encodeArgs(fi *creflect.FuncInfo, index int, m *cfacade.Messag
 	if !ok {
 		return &cerror.ActorInvokeEncodeArgsError{
 			FuncName: m.FuncName,
-			Err: cerror.Errorf("args is not []byte. [source = %s, target = %s -> %s, funcType = %v]",
+			Err: cerror.Errorf("Args is not []byte. [source = %s, target = %s -> %s, funcType = %v]",
 				m.Source,
 				m.Target,
 				m.FuncName,
