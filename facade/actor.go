@@ -39,8 +39,8 @@ type (
 		Call(targetPath, funcName string, arg any) int32            // async RPC to another Actor, returns cherryCode status code
 		CallWait(targetPath, funcName string, arg, reply any) int32 // sync RPC with reply, returns cherryCode status code
 		CallType(nodeType, actorID, funcName string, arg any) int32 // call a random Actor of the given node type, returns cherryCode status code
-		PostRemote(m *Message)                                      // fire-and-forget to a remote Actor
-		PostLocal(m *Message)                                       // fire-and-forget to a local Actor
+		PostRemote(m *Message) bool                                 // fire-and-forget to a remote Actor; returns false if delivery rejected
+		PostLocal(m *Message) bool                                  // fire-and-forget to a local Actor; returns false if delivery rejected
 		LastAt() int64                                              // last activity timestamp in ms, updated on each message
 		Exit()                                                      // stop this Actor; cannot be restarted
 	}

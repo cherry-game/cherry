@@ -7,6 +7,7 @@ import (
 
 	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
+	cserializer "github.com/cherry-game/cherry/net/serializer"
 )
 
 // Regression: same-node CallWait must use the locally saved reply channel
@@ -72,11 +73,96 @@ func TestCallWaitLocalSameNodeNoRace(t *testing.T) {
 	}
 }
 
+// TestCallWaitSameNodeUnknownFuncFailsFast verifies that a missing remote
+// handler fails the caller immediately instead of letting it wait for the
+// full call timeout.
+func TestCallWaitSameNodeUnknownFuncFailsFast(t *testing.T) {
+	system := NewSystem()
+	system.Start(&callWaitTestApp{})
+	defer system.Stop()
+
+	receiver := &callWaitTestReceiver{}
+	if _, err := system.CreateActor("receiver", receiver); err != nil {
+		t.Fatalf("create receiver: %v", err)
+	}
+
+	for i := 0; i < 5000; i++ {
+		if receiver.State() == WorkerState {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	start := time.Now()
+	code := system.CallWait("callwait_test.driver", "callwait_test.receiver", "no_such_func", nil, nil)
+	if code != ccode.RPCRemoteExecuteError {
+		t.Fatalf("code = %d, want %d (ActorCallTimeout = %d)", code, ccode.RPCRemoteExecuteError, ccode.ActorCallTimeout)
+	}
+
+	if elapsed := time.Since(start); elapsed >= system.callTimeout {
+		t.Fatalf("CallWait should fail fast, took %v (timeout = %v)", elapsed, system.callTimeout)
+	}
+}
+
+// TestCallWaitChildToParentRejected verifies a child Actor cannot synchronously
+// call its parent: that would leave both sides waiting on each other until the
+// call timeout, so it is rejected immediately.
+func TestCallWaitChildToParentRejected(t *testing.T) {
+	system := NewSystem()
+	system.Start(&callWaitTestApp{})
+	defer system.Stop()
+
+	start := time.Now()
+	code := system.CallWait("callwait_test.parent.c1", "callwait_test.parent", "ping", nil, nil)
+	if code != ccode.ActorChildCallParent {
+		t.Fatalf("code = %d, want %d", code, ccode.ActorChildCallParent)
+	}
+
+	if elapsed := time.Since(start); elapsed >= system.callTimeout {
+		t.Fatalf("child->parent call should be rejected immediately, took %v", elapsed)
+	}
+}
+
+// TestCallWaitEmptyReplyData verifies a status-only reply (no payload) succeeds
+// and leaves the caller's reply object untouched. JSON is used because it
+// rejects empty input, which previously turned this case into an error.
+func TestCallWaitEmptyReplyData(t *testing.T) {
+	system := NewSystem()
+	system.Start(&callWaitTestApp{serializer: cserializer.NewJSON()})
+	defer system.Stop()
+
+	receiver := &callWaitTestReceiver{}
+	if _, err := system.CreateActor("receiver", receiver); err != nil {
+		t.Fatalf("create receiver: %v", err)
+	}
+
+	for i := 0; i < 5000; i++ {
+		if receiver.State() == WorkerState {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	var reply struct{ Value int32 }
+	code := system.CallWait("callwait_test.driver", "callwait_test.receiver", "ping", nil, &reply)
+	if code != ccode.OK {
+		t.Fatalf("code = %d, want %d", code, ccode.OK)
+	}
+	if reply.Value != 0 {
+		t.Fatalf("reply should stay untouched, got %+v", reply)
+	}
+}
+
 type callWaitTestApp struct {
 	cfacade.IApplication
+	serializer cfacade.ISerializer
 }
 
 func (*callWaitTestApp) NodeID() string { return "callwait_test" }
+
+func (p *callWaitTestApp) Serializer() cfacade.ISerializer {
+	return p.serializer
+}
 
 type callWaitTestReceiver struct {
 	Base

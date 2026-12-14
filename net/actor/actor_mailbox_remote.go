@@ -36,6 +36,9 @@ func (p *remoteMailBox) invoke(m *cfacade.Message) {
 
 	funcInfo, found := p.GetFuncInfo(m.FuncName)
 	if !found {
+		// Reply first so a synchronous caller fails fast instead of waiting for
+		// the call timeout; the error callback below may do arbitrary work.
+		p.replyFuncNotFound(m)
 		p.thisActor.handler.OnRemoteInvokeError(m, &cerror.ActorInvokeFuncNotFoundError{FuncName: m.FuncName})
 		return
 	}
@@ -138,6 +141,23 @@ func (p *remoteMailBox) replyResponseCode(m *cfacade.Message, errCode int32) {
 	}
 
 	p.replyResponse(m, rsp)
+}
+
+// replyFuncNotFound fails a synchronous request immediately when the target
+// handler is missing, instead of letting the caller wait for the call timeout.
+// Fire-and-forget messages (no Reply, no ChanResult) only report through
+// OnRemoteInvokeError.
+func (p *remoteMailBox) replyFuncNotFound(m *cfacade.Message) {
+	switch {
+	case m.Reply != "":
+		p.replyResponseCode(m, ccode.RPCRemoteExecuteError)
+	case m.ChanResult != nil:
+		select {
+		case m.ChanResult <- &cproto.Response{Code: ccode.RPCRemoteExecuteError}:
+		default:
+			// The caller already abandoned the call; nothing to deliver.
+		}
+	}
 }
 
 // replyResponse sends the cluster reply via NATS. The message itself is

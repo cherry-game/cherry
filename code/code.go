@@ -30,6 +30,7 @@ const (
 	ActorNotFound           int32 = 35 // Actor not found
 	ActorInvokeRemoteError  int32 = 36 // remote invoke error
 	ActorResponseIsError    int32 = 37 // response is an error
+	ActorChildCallParent    int32 = 38 // child Actor cannot synchronously call its parent
 )
 
 // IsOK returns true if code equals OK (0).

@@ -362,20 +362,27 @@ func (p *Actor) canReceive() bool {
 	return p.State() != StopState
 }
 
-func (p *Actor) PostRemote(m *cfacade.Message) {
-	if !p.canReceive() {
-		return
+// PostRemote queues m into the remote mailbox. It returns false when m is nil
+// or the Actor is stopping, so callers (e.g. a synchronous CallWait) can fail
+// fast instead of waiting for the call timeout.
+func (p *Actor) PostRemote(m *cfacade.Message) bool {
+	if m == nil || !p.canReceive() {
+		return false
 	}
 
 	p.remoteMail.Push(m)
+	return true
 }
 
-func (p *Actor) PostLocal(m *cfacade.Message) {
-	if !p.canReceive() {
-		return
+// PostLocal queues m into the local mailbox. It returns false when m is nil or
+// the Actor is stopping.
+func (p *Actor) PostLocal(m *cfacade.Message) bool {
+	if m == nil || !p.canReceive() {
+		return false
 	}
 
 	p.localMail.Push(m)
+	return true
 }
 
 // receiveEvent queues a broadcast event delivered by the System.

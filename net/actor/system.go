@@ -310,10 +310,13 @@ func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg,
 		return rspCode
 	}
 
-	if reply != nil {
+	// Empty data is valid: the handler may return only a status code. Skipping
+	// the unmarshal also keeps protobuf and JSON serializers consistent (JSON
+	// rejects empty input, protobuf treats it as an empty message).
+	if reply != nil && len(rspData) > 0 {
 		if err := p.App().Serializer().Unmarshal(rspData, reply); err != nil {
-			clog.Warnf("[CallWait] Marshal reply error. [targetPath = %s, error = %s]", target, err)
-			return ccode.ActorMarshalError
+			clog.Warnf("[callWaitCrossNode] Unmarshal reply error. [targetPath = %s, error = %s]", target, err)
+			return ccode.ActorUnmarshalError
 		}
 	}
 
@@ -321,6 +324,9 @@ func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg,
 }
 
 // callWaitSameNode posts the request inside this node and waits on the reply channel.
+// A child Actor may call its siblings (direct child post) but not its parent: the
+// parent may be blocked waiting on this very child, which would stall both sides
+// until the call timeout. Such calls are rejected with ActorChildCallParent.
 func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, source, target, funcName string, arg, reply any) int32 {
 	message := cfacade.GetMessage()
 	message.Source = source
@@ -328,32 +334,50 @@ func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, sou
 	message.FuncName = funcName
 	message.Args = arg
 
-	chanResult := make(chan interface{}, 1) // Buffered (1)
-	message.ChanResult = chanResult         // Keep the reply channel in a local variable.
+	chanResult := make(chan any, 1) // Buffered (1)
+	message.ChanResult = chanResult // Keep the reply channel in a local variable.
 
 	if sourcePath.ActorID == targetPath.ActorID {
+		// Forbid child -> parent synchronous calls: if the parent is currently
+		// blocked in CallWait on this child, the request would sit in the
+		// parent's mailbox until the call timeout. Use Call or restructure the
+		// call flow instead.
+		if sourcePath.IsChild() && !targetPath.IsChild() {
+			clog.Warnf("[callWaitSameNode] child Actor cannot synchronously call its parent. [source = %s, target = %s, funcName = %s]",
+				source,
+				target,
+				funcName,
+			)
+			return ccode.ActorChildCallParent
+		}
+
 		childActor, found := p.GetChildActor(targetPath.ActorID, targetPath.ChildID)
 		if !found {
 			return ccode.ActorChildIDNotFound
 		}
-		childActor.PostRemote(message)
+
+		if !childActor.PostRemote(message) {
+			clog.Warnf("[callWaitSameNode] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+			return ccode.ActorInvokeRemoteError
+		}
 	} else if !p.PostRemote(message) {
-		clog.Warnf("[CallWait] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
+		clog.Warnf("[callWaitSameNode] Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
 		return ccode.ActorInvokeRemoteError
 	}
 
 	select {
 	case result := <-chanResult:
-		return p.handleCallWaitResult(result, source, target, funcName, reply)
+		return p.handleCallWaitSameNodeResult(result, source, target, funcName, reply)
 	case <-time.After(p.callTimeout):
 		return ccode.ActorCallTimeout
 	}
 }
 
-// handleCallWaitResult decodes a reply delivered through the local ChanResult.
-func (p *System) handleCallWaitResult(result any, source, target, funcName string, reply any) int32 {
+// handleCallWaitSameNodeResult decodes a reply delivered through the local ChanResult.
+// Cross-node replies are decoded directly in callWaitCrossNode.
+func (p *System) handleCallWaitSameNodeResult(result any, source, target, funcName string, reply any) int32 {
 	if result == nil {
-		clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
+		clog.Warnf("[handleCallWaitSameNodeResult] Response is nil. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
@@ -363,7 +387,7 @@ func (p *System) handleCallWaitResult(result any, source, target, funcName strin
 
 	rsp, ok := result.(*cproto.Response)
 	if !ok || rsp == nil {
-		clog.Warnf("[CallWait] Response is nil. [source = %s, target = %s, funcName = %s]",
+		clog.Warnf("[handleCallWaitSameNodeResult] Response is nil. [source = %s, target = %s, funcName = %s]",
 			source,
 			target,
 			funcName,
@@ -375,17 +399,12 @@ func (p *System) handleCallWaitResult(result any, source, target, funcName strin
 		return rsp.Code
 	}
 
-	if reply != nil {
-		if rsp.Data == nil {
-			clog.Warnf("[CallWait] rsp.Data is nil.[source = %s, target = %s, funcName = %s]",
-				source,
-				target,
-				funcName,
-			)
-		}
-
+	// Empty data is valid: the handler may return only a status code. Skipping
+	// the unmarshal also keeps protobuf and JSON serializers consistent (JSON
+	// rejects empty input, protobuf treats it as an empty message).
+	if reply != nil && len(rsp.Data) > 0 {
 		if err := p.App().Serializer().Unmarshal(rsp.Data, reply); err != nil {
-			clog.Warnf("[CallWait] Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
+			clog.Warnf("[handleCallWaitSameNodeResult] Unmarshal reply error.[source = %s, target = %s, funcName = %s, error = %s]",
 				source,
 				target,
 				funcName,
@@ -457,20 +476,15 @@ func (p *System) PostLocal(m *cfacade.Message) bool {
 // post delivers m to a working target Actor's mailbox. remote selects the
 // remote mailbox instead of the local one. A rejected message is dropped and
 // left to the GC.
-func (p *System) post(m *cfacade.Message, remote bool) bool {
+func (p *System) post(m *cfacade.Message, isRemote bool) bool {
 	if m == nil {
 		clog.Error("Message is nil.")
 		return false
 	}
 
-	tag := "PostLocal"
-	if remote {
-		tag = "PostRemote"
-	}
-
 	targetActor, found := p.GetActor(m.TargetPath().ActorID)
 	if !found {
-		clog.Warnf("[%s] actor not found. [source = %s, target = %s -> %s]", tag, m.Source, m.Target, m.FuncName)
+		clog.Warnf("[%s] actor not found. [source = %s, target = %s -> %s]", GetMailboxName(isRemote), m.Source, m.Target, m.FuncName)
 		return false
 	}
 
@@ -478,13 +492,11 @@ func (p *System) post(m *cfacade.Message, remote bool) bool {
 		return false
 	}
 
-	if remote {
-		targetActor.PostRemote(m)
-	} else {
-		targetActor.PostLocal(m)
+	if isRemote {
+		return targetActor.PostRemote(m)
 	}
 
-	return true
+	return targetActor.PostLocal(m)
 }
 
 // PostEvent delivers an event to subscribed actors
