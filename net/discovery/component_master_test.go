@@ -2,20 +2,21 @@ package cherryDiscovery
 
 import (
 	"testing"
+	"time"
 
-	ctime "github.com/cherry-game/cherry/extend/time"
+	cfacade "github.com/cherry-game/cherry/facade"
 	cnats "github.com/cherry-game/cherry/net/nats"
 	cproto "github.com/cherry-game/cherry/net/proto"
 )
 
 // newTestMaster creates a ComponentMaster with a mock app pre-configured
 // for testing. The mock provides a protobuf serializer and basic node identity.
-// An unconnected publishConnect is set so tests that trigger publish (e.g.
-// UpdateSetting) hit Publish's nil-connection guard instead of panicking.
+// publisher is left nil so tests that trigger publish (e.g. UpdateSetting) hit
+// publishOn's nil-publisher guard instead of panicking.
 func newTestMaster(nodeID, masterID string) *ComponentMaster {
 	m := &ComponentMaster{
-		masterID:       masterID,
-		publishConnect: cnats.NewConnect("test"),
+		masterID: masterID,
+		connect:  cnats.NewConnect("test"),
 	}
 	app := &mockApp{
 		nodeID:   nodeID,
@@ -24,6 +25,9 @@ func newTestMaster(nodeID, masterID string) *ComponentMaster {
 		serial:   mockSerializer{},
 	}
 	m.Set(app)
+	m.initActionHandlers()
+	// Tests use this helper as a registered worker state for handler actions.
+	m.registered.Store(true)
 	return m
 }
 
@@ -69,17 +73,27 @@ func TestComponentMaster_IsClient_False(t *testing.T) {
 	}
 }
 
-// TestComponentMaster_BuildSubject verifies buildSubject formats the NATS subject
-// template with the configured prefix and masterID.
+// TestComponentMaster_BuildSubject verifies buildSubject formats the base
+// discovery subject with the configured prefix and masterID.
 func TestComponentMaster_BuildSubject(t *testing.T) {
 	m := &ComponentMaster{}
 	m.prefix = "node"
 	m.masterID = "master-1"
 
-	result := m.buildSubject("cherry.%s.discovery.%s.register")
-	expected := "cherry.node.discovery.master-1.register"
+	result := m.buildSubject()
+	expected := "cherry.node.discovery.master-1"
 	if result != expected {
 		t.Fatalf("expected '%s', got '%s'", expected, result)
+	}
+
+	if got := m.buildEventSubject(); got != expected+".event" {
+		t.Fatalf("expected '%s.event', got '%s'", expected, got)
+	}
+	if got := m.buildRequestSubject(); got != expected+".request" {
+		t.Fatalf("expected '%s.request', got '%s'", expected, got)
+	}
+	if got := m.buildWildcardSubject(); got != expected+".>" {
+		t.Fatalf("expected '%s.>', got '%s'", expected, got)
 	}
 }
 
@@ -215,7 +229,7 @@ func TestComponentMaster_Bytes2MemberList_InvalidData(t *testing.T) {
 func TestComponentMaster_CheckMemberTimeout_TimeoutRemoved(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
 
-	now := ctime.Now().ToMillisecond()
+	now := time.Now().UnixMilli()
 
 	// Member with an expired heartbeat recorded in lastAtMap
 	m.AddMember(&cproto.Member{
@@ -236,7 +250,7 @@ func TestComponentMaster_CheckMemberTimeout_TimeoutRemoved(t *testing.T) {
 func TestComponentMaster_CheckMemberTimeout_ActiveKept(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
 
-	now := ctime.Now().ToMillisecond()
+	now := time.Now().UnixMilli()
 
 	// Member with a recent heartbeat recorded in lastAtMap
 	m.AddMember(&cproto.Member{
@@ -273,7 +287,7 @@ func TestComponentMaster_CheckMemberTimeout_SelfSkipped(t *testing.T) {
 // decision uses lastAtMap, and that a missing timestamp is treated as just seen.
 func TestComponentMaster_IsNodeTimeout_UsesLastAtMap(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
-	now := ctime.Now().ToMillisecond()
+	now := time.Now().UnixMilli()
 
 	m.AddMember(&cproto.Member{
 		NodeID:           "worker-1",
@@ -302,7 +316,7 @@ func TestComponentMaster_IsNodeTimeout_UsesLastAtMap(t *testing.T) {
 func TestComponentMaster_RemoveMember_ClearsLastAt(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
 	m.AddMember(&cproto.Member{NodeID: "worker-1", HeartbeatTimeout: 3000})
-	m.lastAtMap.Store("worker-1", ctime.Now().ToMillisecond())
+	m.lastAtMap.Store("worker-1", time.Now().UnixMilli())
 
 	m.RemoveMember("worker-1")
 
@@ -342,14 +356,18 @@ func TestComponentMaster_UpdateSetting_SelfMissing(t *testing.T) {
 	}
 }
 
-// TestComponentMaster_ApplyUpdate_RefreshesLastAt verifies that an accepted
-// update replaces the member and refreshes the master's heartbeat timestamp.
-func TestComponentMaster_ApplyUpdate_RefreshesLastAt(t *testing.T) {
+// TestComponentMaster_UpdateRequest_RefreshesLastAt verifies that an accepted
+// update_request replaces the member and refreshes the master's heartbeat timestamp.
+func TestComponentMaster_UpdateRequest_RefreshesLastAt(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
-	m.AddMember(&cproto.Member{NodeID: "worker-1", Address: "old"})
+	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old"})
 	m.lastAtMap.Store("worker-1", int64(1))
 
-	m.applyUpdate(&cproto.Member{NodeID: "worker-1", Address: "new"})
+	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "new"})
+	if err != nil {
+		t.Fatalf("member2Bytes failed: %v", err)
+	}
+	m.handleMessage(newActionMsg(actionUpdateRequest, updateData))
 
 	member, found := m.GetMember("worker-1")
 	if !found || member.GetAddress() != "new" {
@@ -392,8 +410,74 @@ func TestComponentMaster_CheckMemberTimeout_TypeError(t *testing.T) {
 	m.checkMemberTimeout()
 }
 
+// TestComponentMaster_RegisterHardening verifies that a worker cannot register
+// the master's own nodeID and that an unchanged duplicate register does not
+// trigger redundant member updates.
+func TestComponentMaster_RegisterHardening(t *testing.T) {
+	m := newTestMaster("master-1", "master-1")
+
+	selfData, err := m.member2Bytes(&cproto.Member{NodeID: "master-1", NodeType: "master", Settings: map[string]string{}})
+	if err != nil {
+		t.Fatalf("member2Bytes failed: %v", err)
+	}
+	m.handleMessage(newActionMsg(actionRegister, selfData))
+	if _, ok := m.GetMember("master-1"); ok {
+		t.Fatal("worker register must not overwrite the master member")
+	}
+
+	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	notified := 0
+	m.OnUpdateMember(func(cfacade.IMember) { notified++ })
+
+	sameData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	if err != nil {
+		t.Fatalf("member2Bytes failed: %v", err)
+	}
+	m.handleMessage(newActionMsg(actionRegister, sameData))
+	if notified != 0 {
+		t.Fatalf("unchanged register should not notify updates, got %d", notified)
+	}
+
+	changedData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "new", Settings: map[string]string{}})
+	if err != nil {
+		t.Fatalf("member2Bytes failed: %v", err)
+	}
+	m.handleMessage(newActionMsg(actionRegister, changedData))
+	if notified != 1 {
+		t.Fatalf("changed register should notify once, got %d", notified)
+	}
+	if member, ok := m.GetMember("worker-1"); !ok || member.GetAddress() != "new" {
+		t.Fatal("changed member was not applied")
+	}
+}
+
+// TestComponentMaster_UpdateSettingNotifiesLocalListener verifies that the
+// ComponentMaster override reuses ComponentDefault update semantics, including
+// local OnUpdateMember listener notification.
+func TestComponentMaster_UpdateSettingNotifiesLocalListener(t *testing.T) {
+	m := newTestMaster("master-1", "master-1")
+	m.AddMember(&cproto.Member{NodeID: "master-1", NodeType: "master", Settings: map[string]string{}})
+
+	notified := 0
+	m.OnUpdateMember(func(member cfacade.IMember) {
+		notified++
+		if member.GetSettings()["region"] != "eu" {
+			t.Fatalf("listener received stale settings: %v", member.GetSettings())
+		}
+	})
+
+	m.UpdateSetting("region", "eu")
+
+	if notified != 1 {
+		t.Fatalf("OnUpdateMember called %d times, want 1", notified)
+	}
+	if member, ok := m.GetMember("master-1"); !ok || member.GetSettings()["region"] != "eu" {
+		t.Fatal("local member settings were not updated")
+	}
+}
+
 // TestComponentMaster_UpdateSetting verifies that UpdateSetting replaces the
-// local thisMember with an immutable copy carrying the updated setting.
+// local self member with an immutable copy carrying the updated setting.
 func TestComponentMaster_UpdateSetting(t *testing.T) {
 	m := newTestMaster("node-1", "master-1")
 	m.AddMember(&cproto.Member{
@@ -420,7 +504,7 @@ func TestComponentMaster_UpdateSetting(t *testing.T) {
 }
 
 // TestComponentMaster_UpdateSettings verifies that UpdateSettings applies
-// multiple settings at once by replacing thisMember with an immutable copy.
+// multiple settings at once by replacing the local self member with an immutable copy.
 func TestComponentMaster_UpdateSettings(t *testing.T) {
 	m := newTestMaster("node-1", "master-1")
 	m.AddMember(&cproto.Member{

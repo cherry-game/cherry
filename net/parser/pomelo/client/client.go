@@ -25,15 +25,16 @@ type (
 	// Client struct
 	Client struct {
 		options
-		TagName       string         // 客户标识
-		conn          net.Conn       // 连接对象
-		connected     bool           // 是否连接
-		responseMaps  sync.Map       // 响应消息队列 key:ID, value: chan *Message
-		pushBindMaps  sync.Map       // push消息绑定列表 key:route, value:OnMessageFn
-		nextID        uint32         // 消息自增id
-		closeChan     chan struct{}  // 关闭chan
-		actionChan    chan ActionFn  // 动作执行队列
+		TagName       string         // client tag
+		conn          net.Conn       // connection
+		connected     bool           // whether connected
+		responseMaps  sync.Map       // pending responses key:ID, value: chan *Message
+		pushBindMaps  sync.Map       // push handlers key:route, value: OnMessageFn
+		nextID        uint32         // auto-increment message id
+		closeChan     chan struct{}  // close signal channel
+		actionChan    chan ActionFn  // deferred action queue
 		handshakeData *HandshakeData // handshake data
+		codec         pomeloMessage.Codec
 		chWrite       chan []byte
 	}
 
@@ -239,7 +240,7 @@ func (p *Client) handleHandshake() error {
 	}
 
 	if p.handshakeData.Sys.Dict != nil {
-		pomeloMessage.SetDictionary(p.handshakeData.Sys.Dict)
+		p.codec.SetDictionary(p.handshakeData.Sys.Dict)
 	}
 
 	if p.handshakeData.Sys.Heartbeat > 1 {
@@ -271,7 +272,7 @@ func (p *Client) handlePackets() {
 			switch pkg.Type() {
 			case pomeloPacket.Data:
 				{
-					m, err := pomeloMessage.Decode(pkg.Data())
+					m, err := p.codec.DecodeMessage(pkg.Data())
 					if err != nil {
 						clog.Warnf("[%s] error decoding msg from sv: %s", p.TagName, string(m.Data))
 						return
@@ -363,7 +364,7 @@ func (p *Client) processMessage(msg *pomeloMessage.Message) {
 }
 
 func (p *Client) getPackets() ([]*pomeloPacket.Packet, error) {
-	packets, isBreak, err := pomeloPacket.Read(p.conn)
+	packets, isBreak, err := pomeloPacket.Read(p.conn, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
 		clog.Errorf("[%s] Error decoding packet from server: %s", p.TagName, err.Error())
 	}
@@ -390,12 +391,12 @@ func (p *Client) Send(msgType pomeloMessage.Type, route string, val interface{})
 		Data:  data,
 	}
 
-	encMsg, err := pomeloMessage.Encode(m)
+	encMsg, err := p.codec.EncodeMessage(m)
 	if err != nil {
 		return 0, err
 	}
 
-	bytes, err := pomeloPacket.Encode(pomeloPacket.Data, encMsg)
+	bytes, err := pomeloPacket.Encode(pomeloPacket.Data, encMsg, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
 		return 0, err
 	}
@@ -405,7 +406,7 @@ func (p *Client) Send(msgType pomeloMessage.Type, route string, val interface{})
 }
 
 func (p *Client) SendRaw(typ pomeloPacket.Type, data []byte) error {
-	pkg, err := pomeloPacket.Encode(typ, data)
+	pkg, err := pomeloPacket.Encode(typ, data, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
 		return err
 	}

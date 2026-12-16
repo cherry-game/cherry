@@ -6,12 +6,6 @@ import (
 	cproto "github.com/cherry-game/cherry/net/proto"
 )
 
-// Package-level routing state.
-var (
-	nodeRouteMap    = map[uint32]*NodeRoute{} // mid → target route
-	onDataRouteFunc = DefaultDataRoute        // data routing handler
-)
-
 // NodeRoute describes the target actor and function for a given message id.
 type (
 	NodeRoute struct {
@@ -23,21 +17,6 @@ type (
 	// DataRouteFunc is called to route a decoded message to the target actor.
 	DataRouteFunc func(agent *Agent, msg *Message, route *NodeRoute)
 )
-
-// AddNodeRoute maps a mid (message id) to a NodeRoute for routing incoming messages.
-func AddNodeRoute(mid uint32, nodeRoute *NodeRoute) {
-	if nodeRoute == nil {
-		return
-	}
-
-	nodeRouteMap[mid] = nodeRoute
-}
-
-// GetNodeRoute returns the NodeRoute for the given message id.
-func GetNodeRoute(mid uint32) (*NodeRoute, bool) {
-	routeActor, found := nodeRouteMap[mid]
-	return routeActor, found
-}
 
 // DefaultDataRoute is the default message routing handler. It dispatches locally
 // when the target node type matches the agent's node, or forwards to a random

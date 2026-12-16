@@ -9,34 +9,34 @@ import (
 )
 
 const (
-	YearsPerMillennium         = 1000     // 每千年1000年
-	YearsPerCentury            = 100      // 每世纪100年
-	YearsPerDecade             = 10       // 每十年10年
-	QuartersPerYear            = 4        // 每年4季度
-	MonthsPerYear              = 12       // 每年12月
-	MonthsPerQuarter           = 3        // 每季度3月
-	WeeksPerNormalYear         = 52       // 每常规年52周
-	weeksPerLongYear           = 53       // 每长年53周
-	WeeksPerMonth              = 4        // 每月4周
-	DaysPerLeapYear            = 366      // 每闰年366天
-	DaysPerNormalYear          = 365      // 每常规年365天
-	DaysPerWeek                = 7        // 每周7天
-	HoursPerWeek               = 168      // 每周168小时
-	HoursPerDay                = 24       // 每天24小时
-	MinutesPerDay              = 1440     // 每天1440分钟
-	MinutesPerHour             = 60       // 每小时60分钟
-	SecondsPerWeek             = 604800   // 每周604800秒
-	SecondsPerDay              = 86400    // 每天86400秒
-	SecondsPerHour             = 3600     // 每小时3600秒
-	SecondsPerMinute           = 60       // 每分钟60秒
-	MillisecondsPerSecond      = 1000     // 每秒1000毫秒
-	MillisecondsPerMinute      = 60000    // 每分钟60000毫秒
-	MillisecondsPerDay         = 86400000 // 每天86400000毫秒
-	MillisecondsPerHour        = 3600000  // 每小时3600000毫秒
-	MicrosecondsPerMillisecond = 1000     // 每毫秒1000微秒
-	MicrosecondsPerSecond      = 1000000  // 每秒1000000微秒
+	YearsPerMillennium         = 1000     // 1000 years per millennium
+	YearsPerCentury            = 100      // 100 years per century
+	YearsPerDecade             = 10       // 10 years per decade
+	QuartersPerYear            = 4        // 4 quarters per year
+	MonthsPerYear              = 12       // 12 months per year
+	MonthsPerQuarter           = 3        // 3 months per quarter
+	WeeksPerNormalYear         = 52       // 52 weeks per normal year
+	weeksPerLongYear           = 53       // 53 weeks per long year
+	WeeksPerMonth              = 4        // 4 weeks per month
+	DaysPerLeapYear            = 366      // 366 days per leap year
+	DaysPerNormalYear          = 365      // 365 days per normal year
+	DaysPerWeek                = 7        // 7 days per week
+	HoursPerWeek               = 168      // 168 hours per week
+	HoursPerDay                = 24       // 24 hours per day
+	MinutesPerDay              = 1440     // 1440 minutes per day
+	MinutesPerHour             = 60       // 60 minutes per hour
+	SecondsPerWeek             = 604800   // 604800 seconds per week
+	SecondsPerDay              = 86400    // 86400 seconds per day
+	SecondsPerHour             = 3600     // 3600 seconds per hour
+	SecondsPerMinute           = 60       // 60 seconds per minute
+	MillisecondsPerSecond      = 1000     // 1000 milliseconds per second
+	MillisecondsPerMinute      = 60000    // 60000 milliseconds per minute
+	MillisecondsPerDay         = 86400000 // 86400000 milliseconds per day
+	MillisecondsPerHour        = 3600000  // 3600000 milliseconds per hour
+	MicrosecondsPerMillisecond = 1000     // 1000 microseconds per millisecond
+	MicrosecondsPerSecond      = 1000000  // 1000000 microseconds per second
 
-	WeeksPerLongYear = 53 // 每长年53周
+	WeeksPerLongYear = 53 // 53 weeks per long year
 
 	DateTimeMillisecondFormat = "2006-01-02 15:04:05.000"
 	DateTimeFormat            = "2006-01-02 15:04:05"
@@ -55,7 +55,7 @@ func NewTime(tt time.Time, setGlobal bool) CherryTime {
 	ct := CherryTime{}
 
 	if setGlobal {
-		ct.Time = tt.In(offsetLocation).Add(time.Duration(offsetTime.Load()))
+		ct.Time = tt.In(OffsetLocation()).Add(time.Duration(offsetTime.Load()))
 	} else {
 		ct.Time = tt
 	}
@@ -93,7 +93,7 @@ func Tomorrow() CherryTime {
 	return NewTime(t, true)
 }
 
-// CreateFromTimestamp 从时间戳创建 Carbon 实例
+// CreateFromTimestamp creates a CherryTime from a timestamp.
 func CreateFromTimestamp(timestamp int64) CherryTime {
 	var ts int64
 
@@ -114,27 +114,27 @@ func CreateFromTimestamp(timestamp int64) CherryTime {
 	return NewTime(t, false)
 }
 
-// CreateFromDateTime 从年月日时分秒创建 Carbon 实例
+// CreateFromDateTime creates a CherryTime from year, month, day, hour, minute and second.
 func CreateFromDateTime(year int, month int, day int, hour int, minute int, second int) CherryTime {
-	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, offsetLocation)
+	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, OffsetLocation())
 	return NewTime(t, false)
 }
 
-// CreateFromDate 从年月日创建 Carbon 实例(默认时区)
+// CreateFromDate creates a CherryTime from year, month and day in the current timezone.
 func CreateFromDate(year int, month int, day int) CherryTime {
 	now := Now()
 	t := time.Date(year, time.Month(month), day, now.Hour(), now.Minute(), now.Second(), 0, now.Location())
 	return NewTime(t, false)
 }
 
-// CreateFromTime 从时分秒创建 Carbon 实例(默认时区)
+// CreateFromTime creates a CherryTime from hour, minute and second in the current timezone.
 func CreateFromTime(hour int, minute int, second int) CherryTime {
 	now := Now()
 	t := time.Date(now.Year(), now.Time.Month(), now.Day(), hour, minute, second, 0, now.Location())
 	return NewTime(t, false)
 }
 
-// ParseByDuration 通过持续时间解析
+// ParseByDuration parses a duration string.
 func ParseByDuration(duration string) (time.Duration, error) {
 	td, err := time.ParseDuration(duration)
 	if err != nil {
@@ -143,7 +143,7 @@ func ParseByDuration(duration string) (time.Duration, error) {
 	return td, err
 }
 
-// GetAbsValue 获取绝对值
+// GetAbsValue returns the absolute value.
 func GetAbsValue(value int64) int64 {
 	return (value ^ value>>31) - value>>31
 }

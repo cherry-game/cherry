@@ -13,9 +13,9 @@ func TestResponseMessageEncode1(t *testing.T) {
 		routeCompressed: false,
 		Error:           true,
 	}
-	encode, err := Encode(m)
+	encode, err := Encode(m, nil)
 	t.Log(encode, err)
 
-	decode, err := Decode(encode)
+	decode, err := Decode(encode, nil)
 	t.Log(decode, err)
 }

@@ -1,6 +1,9 @@
 package cherryConnector
 
 import (
+	"errors"
+	"net"
+
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 )
@@ -43,12 +46,19 @@ func NewTCP(address string, opts ...Option) *TCPConnector {
 		opt(&tcp.Options)
 	}
 
-	tcp.Connector = NewConnector(tcp.chanSize)
+	tcp.Connector.Setup(tcp.chanSize)
 
 	return tcp
 }
 
+// Start creates the listener and launches the accept loop, then returns.
+// It is called synchronously by the framework during startup, so the
+// listener is created and closed on the same goroutine.
 func (t *TCPConnector) Start() {
+	if !t.Running() {
+		return
+	}
+
 	listener, err := t.GetListener(t.certFile, t.keyFile, t.address)
 	if err != nil {
 		clog.Fatalf("Failed to listen: %s", err)
@@ -60,10 +70,16 @@ func (t *TCPConnector) Start() {
 	}
 
 	t.Connector.Start()
+	go t.acceptLoop(listener)
+}
 
-	for t.Running() {
+func (t *TCPConnector) acceptLoop(listener net.Listener) {
+	for {
 		conn, err := listener.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			clog.Errorf("Failed to accept TCP connection: %s", err.Error())
 			continue
 		}

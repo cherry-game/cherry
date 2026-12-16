@@ -102,25 +102,41 @@ worker 向 master 注册并定期发送心跳。
 
 ```
 1. 先启动 master 节点
-2. Worker 启动 → NATS Request  → master 收到 register
-3. Master 回复完整成员列表 + NATS Publish add 广播新成员
-4. Worker 定期心跳 (1s) → master 心跳超时 (3s) → 移除 + RemoveMember 广播
-5. Worker 退出 → NATS Publish remove → 所有节点移除该成员
+2. Subject 分成两个子 subject：
+   - cherry.<prefix>.discovery.<masterID>.event   （所有节点订阅：master 广播/定向回复）
+   - cherry.<prefix>.discovery.<masterID>.request （仅 master 订阅：worker 请求/心跳 + master check_timeout）
+   master 使用通配符 cherry.<prefix>.discovery.<masterID>.> 一次性订阅两个子 subject，
+   保证所有动作由同一个订阅回调串行处理
+3. Worker 发 register → master 更新成员表、广播 add、定向回复 register_reply（完整成员列表快照）
+4. Worker 收到 register_reply 并应用快照后进入心跳循环；未注册前忽略广播
+5. Worker 设置变更 → 发 update_request → master 应用后广播 update
+6. Worker 定期心跳 (1s) → master 心跳超时 (3s) → check_timeout 扫描移除 + 广播 remove
+7. Worker 退出 → 发 unregister_request → master 移除 + 广播 remove
 ```
 
 > 设计前提：NATS 稳定、客户端连接不中断。NATS core 为 at-most-once，断线/重连期间的事件不会重放；对一致性要求更高时请使用 etcd 模式。
 >
-> worker 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿回完整成员表；运行期仍受 NATS at-most-once 约束，丢失的 remove 事件不会重放。优雅下线会先广播 remove。
+> master 是成员表的唯一写者；worker 的成员变更都先发给 master，由 master 串行处理并广播。worker 启动后会持续重试注册直到收到 register_reply 快照才进入心跳；注册失败/回包丢失会按请求超时重试。master 重启后，worker 的心跳会触发 register_required，worker 自动重新注册并全量替换本地成员表。
 
-NATS subject 格式：`cherry.<prefix>.discovery.<masterID>.<type>`
+NATS subject：`cherry.<prefix>.discovery.<masterID>.event` / `.request`
 
-| Type | 方向 | 说明 |
-|------|------|------|
-| register | Worker→Master | 注册请求，携带自身 Member 数据 |
-| add | Master→Worker | 新成员广播 |
-| update | 变更节点→所有节点 | Settings 变更广播（master 与 worker 都订阅，发布者自身忽略） |
-| remove | 双向 | 成员移除广播 |
-| heartbeat | Worker→Master | 心跳，Master 更新 lastAtMap（心跳时间）或回复 registerRequired 触发重新注册 |
+- `.event`：所有节点订阅，承载 master 的广播（add/update/remove）和定向消息（register_reply/register_required）
+- `.request`：仅 master 订阅，承载 worker 的请求（register/update_request/unregister_request/heartbeat）以及 master 内部的 check_timeout；worker 之间不会收到彼此的心跳/请求
+- Header `action`：动作类型
+- Header `target_node_id`：可选，仅目标节点处理该消息（用于 `register_reply`、`register_required`）
+
+| action | Subject | 方向 | 说明 |
+|--------|---------|------|------|
+| register | request | Worker→Master | 注册请求，携带自身 Member 数据 |
+| register_reply | event | Master→目标 Worker | 完整成员列表快照（定向） |
+| register_required | event | Master→目标 Worker | 通知未知节点重新注册（定向） |
+| heartbeat | request | Worker→Master | 心跳，Master 更新 lastAtMap（心跳时间） |
+| update_request | request | Worker→Master | Settings 变更请求 |
+| unregister_request | request | Worker→Master | 下线注销请求 |
+| add | event | Master→Worker | 成员新增/注册信息变更广播 |
+| update | event | Master→Worker | 成员 Settings 变更广播 |
+| remove | event | Master→Worker | 成员移除广播 |
+| check_timeout | request | Master 内部 | master 每秒发布一次，由同一订阅回调串行执行超时扫描 |
 
 ## 业务层 API (IDiscovery)
 
@@ -191,10 +207,13 @@ func (m *MyDiscovery) Init() {
 }
 
 func (m *MyDiscovery) UpdateSetting(key, value string) {
-    // 成员不可原地修改：先复制出 updated，修改副本，再替换存储项并广播。
-    // updated := clone(m.thisMember); updated.UpdateSetting(key, value)
-    // m.thisMember = updated
-    // 通过传输层广播变更...
+    // 复用基类更新本地成员表并通知本地 listener。
+    m.ComponentDefault.UpdateSetting(key, value)
+    member, ok := m.GetProtoMember(m.App().NodeID())
+    if !ok {
+        return
+    }
+    // 再把最新成员信息通过传输层发送给 master（或广播）。
 }
 ```
 

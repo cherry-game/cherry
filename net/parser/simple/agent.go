@@ -17,8 +17,9 @@ import (
 
 // Agent lifecycle states.
 const (
-	AgentInit   int32 = 0 // initial state
-	AgentClosed int32 = 4 // closed, no further processing
+	AgentInit    int32 = 0 // initial state, before Run
+	AgentStarted int32 = 1 // Run started
+	AgentClosed  int32 = 4 // closed, no further processing
 )
 
 type (
@@ -39,6 +40,7 @@ type (
 		chKick               chan []byte          // kick channel: write bytes then close within writeChan
 		lastAt               atomic.Int64         // last heartbeat unix time stamp
 		onCloseFunc          []OnCloseFunc        // on close agent
+		codec                *Codec               // parser config shared by this parser's agents
 	}
 
 	pendingMessage struct {
@@ -58,6 +60,10 @@ type (
 // change, so any goroutine may read them. The session key/values start empty and
 // are reached through Data.
 func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
+	return newAgent(app, NewCodec(), conn, sid, agentPath)
+}
+
+func newAgent(app cfacade.IApplication, c *Codec, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
 	agent := &Agent{
 		IApplication: app,
 		conn:         conn,
@@ -65,10 +71,11 @@ func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPat
 		agentPath:    agentPath,
 		ip:           cnet.GetIPV4(conn.RemoteAddr()),
 		chDie:        make(chan struct{}),
-		chPending:    make(chan *pendingMessage, writeBacklog),
-		chWrite:      make(chan []byte, writeBacklog),
+		chPending:    make(chan *pendingMessage, c.writeBacklog),
+		chWrite:      make(chan []byte, c.writeBacklog),
 		chKick:       make(chan []byte, 1),
 		data:         &cproto.SessionData{},
+		codec:        c,
 	}
 
 	agent.state.Store(AgentInit)
@@ -212,7 +219,7 @@ func (a *Agent) Kick(mid uint32, reason interface{}, closed bool) {
 		return
 	}
 
-	pkg, err := pack(mid, bytes)
+	pkg, err := a.codec.pack(mid, bytes)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Kick packet encode error. [closed = %v, reason = %+v, err = %s]",
 			a.SID(), a.UID(), closed, reason, err)
@@ -252,7 +259,9 @@ func (a *Agent) closeClean() {
 				a.SID(), a.UID(), errString)
 		})
 	}
+	a.onCloseFunc = nil
 
+	// remove from sidAgentMap and uidSIDMap
 	a.Unbind()
 
 	if err := a.conn.Close(); err != nil {
@@ -266,6 +275,9 @@ func (a *Agent) closeClean() {
 	}
 }
 
+// AddOnClose registers a callback to be invoked during agent teardown.
+// Must be called before Run() while the agent is in AgentInit state; the
+// callback slice is only touched by writeChan after Run starts.
 func (a *Agent) AddOnClose(fn OnCloseFunc) {
 	if a.state.Load() != AgentInit {
 		clog.Warnf("[sid = %s,uid = %d] AddOnClose failed: agent is not in Init state. [state = %d]",
@@ -278,6 +290,10 @@ func (a *Agent) AddOnClose(fn OnCloseFunc) {
 }
 
 func (a *Agent) Run() {
+	if !a.state.CompareAndSwap(AgentInit, AgentStarted) {
+		return
+	}
+
 	go a.writeChan()
 	go a.readChan()
 }
@@ -295,7 +311,7 @@ func (a *Agent) readChan() {
 			return
 		}
 
-		msg, isBreak, err := ReadMessage(a.conn)
+		msg, isBreak, err := a.codec.ReadMessage(a.conn)
 		if isBreak || err != nil {
 			return
 		}
@@ -304,7 +320,7 @@ func (a *Agent) readChan() {
 }
 
 func (a *Agent) writeChan() {
-	ticker := time.NewTicker(heartbeatTime)
+	ticker := time.NewTicker(a.codec.heartbeatTime)
 	defer func() {
 		ticker.Stop()
 		a.Close()
@@ -327,7 +343,7 @@ func (a *Agent) writeChan() {
 			return
 		case <-ticker.C:
 			lastAt = a.lastAt.Load()
-			deadline = time.Now().Add(-heartbeatTime).Unix()
+			deadline = time.Now().Add(-a.codec.heartbeatTime).Unix()
 			if lastAt < deadline {
 				if clog.PrintLevel(zapcore.DebugLevel) {
 					clog.Debugf("[sid = %s,uid = %d] Check heartbeat timeout.", a.SID(), a.UID())
@@ -357,7 +373,7 @@ func (a *Agent) write(bytes []byte) error {
 }
 
 func (a *Agent) processPacket(msg *Message) {
-	nodeRoute, found := GetNodeRoute(msg.MID)
+	nodeRoute, found := a.codec.GetNodeRoute(msg.MID)
 	if !found {
 		if clog.PrintLevel(zapcore.DebugLevel) {
 			clog.Warnf("[sid = %s,uid = %d] Route not found, close connect! [message = %+v]",
@@ -366,7 +382,7 @@ func (a *Agent) processPacket(msg *Message) {
 		a.Close()
 		return
 	}
-	onDataRouteFunc(a, msg, nodeRoute)
+	a.codec.route(a, msg, nodeRoute)
 	a.SetLastAt()
 }
 
@@ -378,7 +394,7 @@ func (a *Agent) processPending(pending *pendingMessage) {
 		return
 	}
 
-	pkg, err := pack(pending.mid, data)
+	pkg, err := a.codec.pack(pending.mid, data)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Pack error. [error = %v]", a.SID(), a.UID(), err)
 		return

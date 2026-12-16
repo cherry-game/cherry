@@ -19,6 +19,7 @@ type (
 		agentActorID   string
 		connectors     []cfacade.IConnector
 		onNewAgentFunc OnNewAgentFunc
+		codec          *Codec
 	}
 
 	OnNewAgentFunc func(newAgent *Agent)
@@ -33,12 +34,13 @@ func NewActor(agentActorID string) *Actor {
 	parser := &Actor{
 		agentActorID: agentActorID,
 		connectors:   make([]cfacade.IConnector, 0),
+		codec:        NewCodec(),
 	}
 
 	return parser
 }
 
-// OnInit Actor初始化前触发该函数
+// OnInit is called before the Actor starts.
 func (p *Actor) OnInit() {
 	p.Remote().Register(ResponseFuncName, p.response)
 }
@@ -56,7 +58,7 @@ func (p *Actor) Load(app cfacade.IApplication) {
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.defaultOnConnectFunc)
-		go connector.Start() // start connector!
+		connector.Start() // start connector!
 	}
 }
 
@@ -72,12 +74,13 @@ func (p *Actor) Connectors() []cfacade.IConnector {
 
 // AddNodeRoute maps a mid (message id) to a NodeRoute for routing incoming messages.
 func (p *Actor) AddNodeRoute(mid uint32, nodeRoute *NodeRoute) {
-	AddNodeRoute(mid, nodeRoute)
+	p.codec.AddNodeRoute(mid, nodeRoute)
 }
 
-// defaultOnConnectFunc 创建新连接时，通过当前agentActor创建child agent actor
+// defaultOnConnectFunc creates a child agent actor from the agent actor when a
+// new connection is accepted.
 func (p *Actor) defaultOnConnectFunc(conn net.Conn) {
-	agent := NewAgent(p.App(), conn, nuid.Next(), p.Path().String())
+	agent := newAgent(p.App(), p.codec, conn, nuid.Next(), p.Path().String())
 
 	if p.onNewAgentFunc != nil {
 		p.onNewAgentFunc(agent)
@@ -93,25 +96,25 @@ func (p *Actor) SetOnNewAgent(fn OnNewAgentFunc) {
 }
 
 // SetHeartbeatTime sets the heartbeat interval for agent connections.
+// Values less than 1 second are ignored.
 func (p *Actor) SetHeartbeatTime(t time.Duration) {
-	SetHeartbeatTime(t)
+	p.codec.SetHeartbeatTime(t)
 }
 
 // SetWriteBacklog sets the size of the write and pending channel buffers.
+// Values less than or equal to 0 are ignored.
 func (p *Actor) SetWriteBacklog(backlog int) {
-	SetWriteBacklog(backlog)
+	p.codec.SetWriteBacklog(backlog)
 }
 
 // SetEndian sets the byte order used for encoding/decoding message headers.
 func (p *Actor) SetEndian(e binary.ByteOrder) {
-	SetEndian(e)
+	p.codec.SetEndian(e)
 }
 
 // SetOnDataRoute sets the callback that handles routing of incoming data messages.
-func (*Actor) SetOnDataRoute(fn DataRouteFunc) {
-	if fn != nil {
-		onDataRouteFunc = fn
-	}
+func (p *Actor) SetOnDataRoute(fn DataRouteFunc) {
+	p.codec.SetOnDataRoute(fn)
 }
 
 func (p *Actor) response(rsp *cproto.PomeloResponse) {

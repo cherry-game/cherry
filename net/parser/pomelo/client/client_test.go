@@ -1,32 +1,22 @@
 package pomeloClient
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
 
-func TestClient(t *testing.T) {
-	client := New(
-		WithRequestTimeout(1 * time.Second),
-	)
-	client.TagName = "dog egg"
-	client.ConnectToWS("172.16.124.137:21000", "")
-
-	defer client.Disconnect()
-
-	time.Sleep(1 * time.Hour)
-
-}
-
-func BenchmarkClient(b *testing.B) {
-	for i := 0; i < b.N; i++ {
-		client := New(
-			WithRequestTimeout(1 * time.Second),
-		)
-		client.TagName = fmt.Sprintf("c-%d", i)
-		client.ConnectToWS("172.16.124.137:21000", "")
-
-		client.Disconnect()
+func TestNewClientDefaults(t *testing.T) {
+	client := New()
+	if client.TagName != "client" {
+		t.Fatalf("unexpected TagName: %q", client.TagName)
+	}
+	if client.IsConnected() {
+		t.Fatal("new client should not be connected")
+	}
+	if client.serializer == nil {
+		t.Fatal("serializer should not be nil")
+	}
+	if client.requestTimeout != 10*time.Second {
+		t.Fatalf("unexpected requestTimeout: %v", client.requestTimeout)
 	}
 }

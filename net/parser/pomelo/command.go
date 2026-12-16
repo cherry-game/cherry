@@ -13,16 +13,19 @@ import (
 
 // Command holds the parser-level configuration shared by all agents, including
 // heartbeat timing, handshake payload, and the registered packet/data-route handlers.
-// Fields are private; configure via methods.
+// Fields are private; configure via methods before Gate.Load() starts agents.
 type (
 	Command struct {
-		writeBacklog    int                         // write/pending channel buffer size
-		sysData         map[string]interface{}      // system data sent during handshake
-		heartbeatTime   time.Duration               // heartbeat interval
-		handshakeBytes  []byte                      // pre-encoded handshake packet
-		heartbeatBytes  []byte                      // pre-encoded heartbeat packet
-		onPacketFuncMap map[ppacket.Type]PacketFunc // packet type → handler
-		onDataRouteFunc DataRouteFunc               // data message routing handler
+		writeBacklog       int                         // write/pending channel buffer size
+		sysData            map[string]interface{}      // system data sent during handshake
+		heartbeatTime      time.Duration               // heartbeat interval
+		handshakeBytes     []byte                      // pre-encoded handshake packet
+		heartbeatBytes     []byte                      // pre-encoded heartbeat packet
+		onPacketFuncMap    map[ppacket.Type]PacketFunc // packet type → handler
+		onDataRouteFunc    DataRouteFunc               // data message routing handler
+		codec              pmessage.Codec              // route dictionary and encoding options
+		readMaxPacketSize  int                         // max incoming packet size
+		writeMaxPacketSize int                         // max outgoing packet size
 	}
 
 	// PacketFunc is called when a packet of a registered type arrives.
@@ -42,13 +45,15 @@ const (
 // NewCommand creates a Command with default values.
 func NewCommand() *Command {
 	return &Command{
-		writeBacklog:    64,
-		sysData:         make(map[string]interface{}),
-		heartbeatTime:   60 * time.Second,
-		handshakeBytes:  make([]byte, 0),
-		heartbeatBytes:  make([]byte, 0),
-		onPacketFuncMap: make(map[ppacket.Type]PacketFunc, 4),
-		onDataRouteFunc: DefaultDataRoute,
+		writeBacklog:       64,
+		sysData:            make(map[string]interface{}),
+		heartbeatTime:      60 * time.Second,
+		handshakeBytes:     make([]byte, 0),
+		heartbeatBytes:     make([]byte, 0),
+		onPacketFuncMap:    make(map[ppacket.Type]PacketFunc, 4),
+		onDataRouteFunc:    DefaultDataRoute,
+		readMaxPacketSize:  ppacket.DefaultMaxPacketSize,
+		writeMaxPacketSize: ppacket.DefaultMaxPacketSize,
 	}
 }
 
@@ -56,7 +61,7 @@ func NewCommand() *Command {
 // and installs the default packet handlers.
 func (p *Command) Init(app cfacade.IApplication) {
 	p.SetData(DataHeartbeat, p.heartbeatTime.Seconds())
-	p.SetData(DataDict, pmessage.GetDictionary())
+	p.SetData(DataDict, p.codec.Dictionary())
 	p.SetData(DataSerializer, app.Serializer().Name())
 
 	p.SetHandshakeBytes()
@@ -83,7 +88,7 @@ func (p *Command) SetHandshakeBytes() {
 		return
 	}
 
-	p.handshakeBytes, err = ppacket.Encode(ppacket.Handshake, handshakeBytes)
+	p.handshakeBytes, err = ppacket.Encode(ppacket.Handshake, handshakeBytes, p.writeMaxPacketSize)
 	if err != nil {
 		clog.Error(err)
 		return
@@ -93,7 +98,7 @@ func (p *Command) SetHandshakeBytes() {
 }
 
 func (p *Command) SetHeartbeatBytes() {
-	heartbeatBytes, err := ppacket.Encode(ppacket.Heartbeat, nil)
+	heartbeatBytes, err := ppacket.Encode(ppacket.Heartbeat, nil, p.writeMaxPacketSize)
 	if err != nil {
 		clog.Error(err)
 		return
@@ -143,32 +148,56 @@ func (p *Command) SetSysData(key string, value interface{}) {
 	p.sysData[key] = value
 }
 
-func (*Command) SetReadMaxPacketSize(size int) {
+func (p *Command) SetReadMaxPacketSize(size int) {
 	if size <= 0 {
-		size = 1 << 24
+		size = ppacket.DefaultMaxPacketSize
 	}
-	ppacket.ReadMaxPacketSize = size
+	p.readMaxPacketSize = size
 }
 
-func (*Command) SetWriteMaxPacketSize(size int) {
+func (p *Command) SetWriteMaxPacketSize(size int) {
 	if size <= 0 {
-		size = 1 << 24
+		size = ppacket.DefaultMaxPacketSize
 	}
-	ppacket.WriteMaxPacketSize = size
+	p.writeMaxPacketSize = size
 }
 
-func (*Command) SetDictionary(dict map[string]uint16) {
-	pmessage.SetDictionary(dict)
+// EncodePacket encodes a packet with this command's write packet size limit.
+func (p *Command) EncodePacket(typ byte, data []byte) ([]byte, error) {
+	return ppacket.Encode(typ, data, p.writeMaxPacketSize)
 }
 
-func (*Command) SetDataCompression(compression bool) {
-	pmessage.SetDataCompression(compression)
+func (p *Command) SetDictionary(dict map[string]uint16) {
+	p.codec.SetDictionary(dict)
+}
+
+func (p *Command) SetDataCompression(compression bool) {
+	p.codec.SetDataCompression(compression)
+}
+
+// EncodeMessage encodes a message with this command's route dictionary and
+// compression options.
+func (p *Command) EncodeMessage(m *pmessage.Message) ([]byte, error) {
+	return p.codec.EncodeMessage(m)
+}
+
+// DecodeMessage decodes a message with this command's route dictionary.
+func (p *Command) DecodeMessage(data []byte) (pmessage.Message, error) {
+	return p.codec.DecodeMessage(data)
 }
 
 // HandshakeCommand is the packet handler for the initial client handshake.
-// It sets the agent to AgentWaitAck and sends the pre-encoded handshake bytes.
+// It transitions the agent from AgentStarted to AgentWaitAck and sends the
+// pre-encoded handshake bytes.
 func HandshakeCommand(agent *Agent, _ *ppacket.Packet) {
-	agent.SetState(AgentWaitAck)
+	if !agent.state.CompareAndSwap(AgentStarted, AgentWaitAck) {
+		if clog.PrintLevel(zapcore.DebugLevel) {
+			clog.Warnf("[sid = %s,uid = %d] Handshake ignored in state %d",
+				agent.SID(), agent.UID(), agent.State())
+		}
+		return
+	}
+
 	agent.SendRaw(agent.cmd.handshakeBytes)
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
@@ -181,9 +210,15 @@ func HandshakeCommand(agent *Agent, _ *ppacket.Packet) {
 }
 
 // HandshakeACKCommand is the packet handler for the handshake acknowledgement.
-// It transitions the agent to AgentWorking state.
+// It transitions the agent from AgentWaitAck to AgentWorking state.
 func HandshakeACKCommand(agent *Agent, _ *ppacket.Packet) {
-	agent.SetState(AgentWorking)
+	if !agent.state.CompareAndSwap(AgentWaitAck, AgentWorking) {
+		if clog.PrintLevel(zapcore.DebugLevel) {
+			clog.Warnf("[sid = %s,uid = %d] HandshakeACK ignored in state %d",
+				agent.SID(), agent.UID(), agent.State())
+		}
+		return
+	}
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
 		clog.Debugf("[sid = %s,uid = %d] Request handshakeACK. [address = %s]",
@@ -214,7 +249,7 @@ func DataCommand(agent *Agent, pkg *ppacket.Packet) {
 		return
 	}
 
-	msg, err := pmessage.Decode(pkg.Data())
+	msg, err := agent.cmd.DecodeMessage(pkg.Data())
 	if err != nil {
 		if clog.PrintLevel(zapcore.DebugLevel) {
 			clog.Warnf("[sid = %s,uid = %d] Data message decode error. [data = %s, error = %s]",

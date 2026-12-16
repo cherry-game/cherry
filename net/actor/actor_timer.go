@@ -92,12 +92,16 @@ func (p *actorTimer) AddSchedule(s ITimerSchedule, fn func()) ITimerHandle {
 		return nil
 	}
 
-	var timer ITimerHandle
-	timer = p.thisActor.system.timeWheel.AddScheduleTimer(s, func() {
+	// Assign the handle before starting: the timer wheel may invoke the
+	// callback on its driver goroutine as soon as Start submits it, and the
+	// callback reads timer.
+	var timer *ctimeWheel.Timer
+	timer = p.thisActor.system.timeWheel.NewScheduleTimer(s, func() {
 		p.Push(timer.ID())
 	})
+	timer.Start()
 
-	if timer == nil {
+	if !timer.Scheduled() {
 		clog.Warnf("Build schedule fail. ITimerSchedule = %+v, fn = %+v", s, fn)
 		return nil
 	}

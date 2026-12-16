@@ -20,16 +20,17 @@ type (
 	System struct {
 		cfacade.Component                         // component base: Set/App/OnBeforeStop
 		actorHandlers     []cfacade.IActorHandler // handlers registered before startup
-
-		actorMap         *sync.Map             // key:actorID, value:*actor
-		actorEventMap    *sync.Map             // map[string]map[string]int64 => key:eventName, value:map[actorPath]uniqueID
-		wg               *sync.WaitGroup       // wait group
-		callTimeout      time.Duration         // call timeout
-		arrivalTimeOut   int64                 // message arrival timeout (ms)
-		executionTimeout int64                 // message execution timeout (ms)
-		timeWheel        *ctimeWheel.TimeWheel // global timer for all actors
-		timerTick        time.Duration         // time wheel tick, configured before Start
-		timerHint        int                   // time wheel nodeMap pre-alloc hint
+		actorMap          *sync.Map               // key:actorID, value:*actor
+		actorEventMap     *sync.Map               // map[string]map[string]int64 => key:eventName, value:map[actorPath]uniqueID
+		wg                *sync.WaitGroup         // wait group
+		lifecycleMu       sync.Mutex              // serializes CreateActor with Stop and guards stopped
+		stopped           bool                    // set by Stop under lifecycleMu; rejects CreateActor afterwards
+		callTimeout       time.Duration           // call timeout
+		arrivalTimeOut    int64                   // message arrival timeout (ms)
+		executionTimeout  int64                   // message execution timeout (ms)
+		timeWheel         *ctimeWheel.TimeWheel   // global timer for all actors
+		timerTick         time.Duration           // time wheel tick, configured before Start
+		timerHint         int                     // time wheel nodeMap pre-alloc hint
 	}
 )
 
@@ -110,6 +111,13 @@ func (p *System) NodeID() string {
 }
 
 func (p *System) Stop() {
+	// Reject new root actors, then wait for any creation already in progress
+	// before taking the actor snapshot, so actorMap.Range below sees every
+	// registered actor.
+	p.lifecycleMu.Lock()
+	p.stopped = true
+	p.lifecycleMu.Unlock()
+
 	if p.timeWheel != nil {
 		p.timeWheel.Stop()
 	}
@@ -180,19 +188,41 @@ func (p *System) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.
 		return nil, cerror.ActorIDIsNil
 	}
 
-	if actor, found := p.GetIActor(id); found {
-		return actor, nil
-	}
-
-	thisActor, err := newActor(id, "", handler, p)
+	thisActor, created, err := p.reserveActor(id, handler)
 	if err != nil {
 		return nil, err
 	}
 
-	p.actorMap.Store(id, thisActor) // add to map
-	go thisActor.run()              // new actor is running!
+	if created {
+		go thisActor.run() // new actor is running!
+	}
 
 	return thisActor, nil
+}
+
+// reserveActor serializes CreateActor with Stop. Holding lifecycleMu while
+// checking stopped and calling newActor (which performs wg.Add) guarantees
+// that Stop cannot start wg.Wait until this actor is accounted for, and that
+// no actor is registered once stopped is set.
+func (p *System) reserveActor(id string, handler cfacade.IActorHandler) (*Actor, bool, error) {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+
+	if p.stopped {
+		return nil, false, cerror.ActorSystemStopped
+	}
+
+	if actor, found := p.GetActor(id); found {
+		return actor, false, nil
+	}
+
+	thisActor, err := newActor(id, "", handler, p)
+	if err != nil {
+		return nil, false, err
+	}
+
+	p.actorMap.Store(id, thisActor) // add to map
+	return thisActor, true, nil
 }
 
 // resolveCallTarget validates the common call arguments and resolves the

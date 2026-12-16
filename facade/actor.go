@@ -82,9 +82,12 @@ type (
 	}
 
 	// IActorChild is implemented by parent Actors that can spawn and manage
-	// children. Children share the parent's goroutine — all Call and CallWait
-	// invocations are serial, so child handlers never run concurrently with
-	// each other or with the parent.
+	// children. Each child is an Actor with its own goroutine (see
+	// actorChild.Create), so child handlers run concurrently with the parent
+	// and with sibling children. State shared between a parent and its
+	// children, or between siblings, needs explicit synchronization or must
+	// be passed by message instead of by pointer. Only the parent may create
+	// its children; a child may not create children of its own.
 	IActorChild interface {
 		Create(id string, handler IActorHandler) (IActor, error) // create a child Actor on the parent's goroutine
 		Get(id string) (IActor, bool)                            // get a child by ID; nil, false if not found

@@ -20,13 +20,12 @@ type (
 		upgrade *websocket.Upgrader
 	}
 
-	// WSConn is an adapter to t.INetConn, which implements all INetConn
-	// interface base on *websocket.INetConn
+	// WSConn adapts a *websocket.Conn to net.Conn for the connector pipeline.
 	WSConn struct {
 		*websocket.Conn
-		typ      int // message type
-		reader   io.Reader
-		remoteIP string // 从header提取的真实客户端IP，优先于底层连接的RemoteAddr
+		typ      int       // current message type returned by NextReader
+		reader   io.Reader // current message reader; lazily created by Read via NextReader
+		remoteIP string    // client IP extracted from HTTP headers; preferred over the underlying RemoteAddr
 	}
 )
 
@@ -67,12 +66,19 @@ func NewWS(address string, opts ...Option) *WSConnector {
 		opt(&ws.Options)
 	}
 
-	ws.Connector = NewConnector(ws.chanSize)
+	ws.Connector.Setup(ws.chanSize)
 
 	return ws
 }
 
+// Start creates the listener and launches the HTTP server, then returns.
+// It is called synchronously by the framework during startup, so the
+// listener is created and closed on the same goroutine.
 func (w *WSConnector) Start() {
+	if !w.Running() {
+		return
+	}
+
 	listener, err := w.GetListener(w.certFile, w.keyFile, w.address)
 	if err != nil {
 		clog.Fatalf("Failed to listen: %s", err)
@@ -84,8 +90,7 @@ func (w *WSConnector) Start() {
 	}
 
 	w.Connector.Start()
-
-	http.Serve(listener, w)
+	go http.Serve(listener, w)
 }
 
 func (w *WSConnector) Stop() {

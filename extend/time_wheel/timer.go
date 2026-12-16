@@ -77,6 +77,12 @@ func (t *Timer) Stop() {
 	t.node = nil
 }
 
+// Scheduled reports whether Start found a first expiry for a schedule-driven
+// timer. Only meaningful on the owner goroutine after Start returns.
+func (t *Timer) Scheduled() bool {
+	return t.node != nil
+}
+
 // IsRunning reports whether the timer is active (added/started and not yet
 // stopped or completed).
 func (t *Timer) IsRunning() bool {

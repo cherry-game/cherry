@@ -14,8 +14,8 @@ import "net"
 // internally. Start/Stop are called by the framework during application startup/shutdown.
 type IConnector interface {
 	IComponent
-	Start()                     // begin accepting connections
-	Stop()                      // stop the listener and drain pending connections
+	Start()                     // create the listener and start accepting connections; must return without blocking
+	Stop()                      // stop the listener; terminal: the connector cannot be reused or restarted
 	OnConnect(fn OnConnectFunc) // register a callback invoked for each new connection
 }
 

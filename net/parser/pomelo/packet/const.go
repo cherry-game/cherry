@@ -19,14 +19,14 @@ const (
 	Kick         Type = 0x05 // Kick represents a kick off packet
 )
 
+const (
+	// DefaultMaxPacketSize is the default maximum packet size for reading and
+	// writing (16MB). Protocol header length field is 3 bytes, max 1<<24.
+	DefaultMaxPacketSize = 1 << 24
+)
+
 var (
 	HeadLength = 4 // 4 bytes
-
-	// ReadMaxPacketSize max packet size for reading (receive), defaults to 16MB.
-	// Protocol header length field is 3 bytes, max 1<<24.
-	ReadMaxPacketSize = 1 << 24
-	// WriteMaxPacketSize max packet size for writing (send), defaults to 16MB.
-	WriteMaxPacketSize = 1 << 24
 
 	packetTypes = map[Type]string{
 		None:         "None",
@@ -47,9 +47,13 @@ func InvalidType(t Type) bool {
 }
 
 // ParseHeader parses a packet header and returns its dataLen and packetType or an error
-func ParseHeader(header []byte) (int, error) {
+func ParseHeader(header []byte, maxPacketSize int) (int, error) {
 	if len(header) != HeadLength {
 		return 0, cerr.PacketInvalidHeader
+	}
+
+	if maxPacketSize <= 0 {
+		maxPacketSize = DefaultMaxPacketSize
 	}
 
 	typ := header[0]
@@ -59,7 +63,7 @@ func ParseHeader(header []byte) (int, error) {
 
 	size := BytesToInt(header[1:])
 
-	if size > ReadMaxPacketSize {
+	if size > maxPacketSize {
 		return 0, cerr.PacketSizeExceed
 	}
 
@@ -84,7 +88,11 @@ func IntToBytes(n int) []byte {
 	return buf
 }
 
-func forward(buf *bytes.Buffer) (int, Type, error) {
+func forward(buf *bytes.Buffer, maxPacketSize int) (int, Type, error) {
+	if maxPacketSize <= 0 {
+		maxPacketSize = DefaultMaxPacketSize
+	}
+
 	header := buf.Next(HeadLength)
 
 	typ := header[0]
@@ -96,7 +104,7 @@ func forward(buf *bytes.Buffer) (int, Type, error) {
 	size := BytesToInt(header[1:])
 
 	// packet length limitation
-	if size > ReadMaxPacketSize {
+	if size > maxPacketSize {
 		return 0, None, cerr.PacketSizeExceed
 	}
 

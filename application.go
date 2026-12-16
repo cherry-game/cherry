@@ -17,8 +17,16 @@ import (
 )
 
 const (
-	Cluster    NodeMode = 1 // 集群模式
-	Standalone NodeMode = 2 // 单机模式
+	Cluster    NodeMode = 1 // cluster mode
+	Standalone NodeMode = 2 // standalone mode
+)
+
+// Application lifecycle states.
+const (
+	appStateInit     int32 = 0
+	appStateStarting int32 = 1
+	appStateRunning  int32 = 2
+	appStateStopped  int32 = 3
 )
 
 type (
@@ -29,7 +37,7 @@ type (
 		isFrontend   bool                        // is frontend node
 		nodeMode     NodeMode                    // node mode
 		startTime    ctime.CherryTime            // application start time
-		running      int32                       // is running
+		state        atomic.Int32                // lifecycle state (appStateInit etc.)
 		dieChan      chan bool                   // wait for end application
 		onShutdownFn []func()                    // on shutdown execute functions
 		components   []cfacade.IComponent        // all components
@@ -65,7 +73,6 @@ func NewAppNode(node cfacade.INode, isFrontend bool, mode NodeMode) *Application
 		isFrontend:  isFrontend,
 		nodeMode:    mode,
 		startTime:   ctime.Now(),
-		running:     0,
 		dieChan:     make(chan bool),
 		actorSystem: cactor.NewSystem(),
 	}
@@ -82,15 +89,18 @@ func (a *Application) NodeMode() NodeMode {
 }
 
 func (a *Application) Running() bool {
-	return a.running > 0
+	return a.state.Load() == appStateRunning
 }
 
 func (a *Application) DieChan() chan bool {
 	return a.dieChan
 }
 
+// Register adds components before Startup. It is main-thread startup code:
+// calls once Startup has begun or while the application is running are ignored.
 func (a *Application) Register(components ...cfacade.IComponent) {
-	if a.Running() {
+	if a.state.Load() != appStateInit {
+		clog.Errorf("[Register] components can only be registered before Startup.")
 		return
 	}
 
@@ -156,8 +166,8 @@ func (a *Application) Startup() {
 		}
 	}()
 
-	if a.Running() {
-		clog.Error("Application has running.")
+	if a.state.Load() != appStateInit {
+		clog.Error("Application has already started.")
 		return
 	}
 
@@ -171,6 +181,9 @@ func (a *Application) Startup() {
 			a.Register(connector)
 		}
 	}
+
+	// Freeze component registration before running lifecycle hooks.
+	a.state.Store(appStateStarting)
 
 	clog.Info("-------------------------------------------------")
 	clog.Infof("[nodeID      = %s] application is starting...", a.NodeID())
@@ -217,7 +230,7 @@ func (a *Application) Startup() {
 	}
 
 	// set application is running
-	atomic.AddInt32(&a.running, 1)
+	a.state.Store(appStateRunning)
 
 	// execute OnRunning()
 	for _, c := range a.components {
@@ -240,7 +253,7 @@ func (a *Application) Startup() {
 	}
 
 	// stop status
-	atomic.StoreInt32(&a.running, 0)
+	a.state.Store(appStateStopped)
 
 	clog.Info("------- application will shutdown -------")
 

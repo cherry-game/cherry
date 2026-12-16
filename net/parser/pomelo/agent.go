@@ -19,9 +19,10 @@ import (
 
 // Agent lifecycle states.
 const (
-	AgentInit    int32 = 0 // initial state, before handshake
-	AgentWaitAck int32 = 1 // waiting for handshake ack
-	AgentWorking int32 = 2 // normal operation
+	AgentInit    int32 = 0 // initial state, before Run
+	AgentStarted int32 = 1 // Run started, before handshake
+	AgentWaitAck int32 = 2 // waiting for handshake ack
+	AgentWorking int32 = 3 // normal operation
 	AgentClosed  int32 = 4 // closed, no further processing
 )
 
@@ -218,7 +219,7 @@ func (a *Agent) SendRaw(bytes []byte) {
 
 // SendPacket encodes data with the given packet type and enqueues it.
 func (a *Agent) SendPacket(typ pomeloPacket.Type, data []byte) {
-	pkg, err := pomeloPacket.Encode(typ, data)
+	pkg, err := a.cmd.EncodePacket(typ, data)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Packet encode error. [error = %v]", a.SID(), a.UID(), err)
 		return
@@ -285,7 +286,7 @@ func (a *Agent) Kick(reason interface{}, closed bool) {
 		return
 	}
 
-	pkg, err := pomeloPacket.Encode(pomeloPacket.Kick, bytes)
+	pkg, err := a.cmd.EncodePacket(pomeloPacket.Kick, bytes)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Kick packet encode error. [closed = %v, reason = %+v, err = %s]",
 			a.SID(), a.UID(), closed, reason, err)
@@ -333,8 +334,9 @@ func (a *Agent) closeClean() {
 				a.SID(), a.UID(), errString)
 		})
 	}
+	a.onCloseFunc = nil
 
-	// remove from sidAgentMap and uidMap
+	// remove from sidAgentMap and uidSIDMap
 	a.Unbind()
 
 	closeErr := a.conn.Close()
@@ -345,7 +347,8 @@ func (a *Agent) closeClean() {
 }
 
 // AddOnClose registers a callback to be invoked during agent teardown.
-// Must be called while the agent is in AgentInit state.
+// Must be called before Run() while the agent is in AgentInit state; the
+// callback slice is only touched by writeChan after Run starts.
 func (a *Agent) AddOnClose(fn OnCloseFunc) {
 	if a.state.Load() != AgentInit {
 		clog.Warnf("[sid = %s,uid = %d] AddOnClose failed: agent is not in Init state. [state = %d]",
@@ -361,6 +364,10 @@ func (a *Agent) AddOnClose(fn OnCloseFunc) {
 // Run starts the two goroutines that manage the agent's lifetime:
 // readChan reads incoming packets, writeChan writes outgoing data and owns teardown.
 func (a *Agent) Run() {
+	if !a.state.CompareAndSwap(AgentInit, AgentStarted) {
+		return
+	}
+
 	go a.writeChan()
 	go a.readChan()
 }
@@ -378,7 +385,7 @@ func (a *Agent) readChan() {
 			return
 		}
 
-		packets, isBreak, err := pomeloPacket.Read(a.conn)
+		packets, isBreak, err := pomeloPacket.Read(a.conn, a.cmd.readMaxPacketSize)
 		if isBreak || err != nil {
 			if clog.PrintLevel(zapcore.InfoLevel) {
 				clog.Infof("[sid = %s,uid = %d] Agent read chan exit. [isBreak = %v, error = %v]",
@@ -497,7 +504,7 @@ func (a *Agent) processPending(data *pendingMessage) {
 		Error: data.err,
 	}
 
-	em, err := pomeloMessage.Encode(m)
+	em, err := a.cmd.EncodeMessage(m)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Message encode error. [error = %v]", a.SID(), a.UID(), err)
 		return

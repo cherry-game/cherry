@@ -40,6 +40,11 @@ func NewGate(app cfacade.IApplication) *Gate {
 
 // Load initializes the command layer and starts all registered connectors.
 func (p *Gate) Load() {
+	if p.app != nil && p.app.Running() {
+		clog.Warnf("[Load] Gate is already running.")
+		return
+	}
+
 	if p.newAgentFunc == nil {
 		panic("[Load] newAgentFunc is nil. Please call the SetNewAgentFunc(...) method add IActorHandler.")
 	}
@@ -50,7 +55,7 @@ func (p *Gate) Load() {
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.onConnect)
-		go connector.Start()
+		connector.Start()
 	}
 }
 
@@ -60,6 +65,11 @@ func (p *Gate) App() cfacade.IApplication {
 
 // AddConnector registers a connector that will be started when the parser loads.
 func (p *Gate) AddConnector(connector cfacade.IConnector) {
+	if p.app != nil && p.app.Running() {
+		clog.Errorf("[AddConnector] Gate is already running; configuration change ignored.")
+		return
+	}
+
 	p.connectors = append(p.connectors, connector)
 }
 
@@ -76,6 +86,11 @@ func (p *Gate) Command() *Command {
 // SetNewAgentFunc sets the per-connection agent actor factory (AgentActor by default).
 // Business can return its own subclass of AgentActor.
 func (p *Gate) SetNewAgentFunc(fn func(agent *Agent) cfacade.IActorHandler) {
+	if p.app != nil && p.app.Running() {
+		clog.Errorf("[SetNewAgentFunc] Gate is already running; configuration change ignored.")
+		return
+	}
+
 	p.newAgentFunc = fn
 }
 
