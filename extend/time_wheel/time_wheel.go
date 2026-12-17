@@ -38,7 +38,8 @@
 //   - The wheel advances on a fixed ticker instead of sleeping until the next
 //     expiry, so it burns a little CPU even when idle (negligible at 10ms).
 //   - submitAdd/submitRemove use a bounded MPSC buffer; AddTimer/RemoveTimer block
-//     under backpressure, which only happens if the driver goroutine stalls.
+//     under backpressure, which only happens if the driver goroutine stalls. Once
+//     Stop is called, pending and subsequent submits return without blocking.
 //   - Stop is terminal: once stopped, the wheel is closed and cannot be restarted
 //     (Start becomes a no-op); create a new wheel instead.
 package cherryTimeWheel
@@ -74,6 +75,7 @@ type TimeWheel struct {
 	startTime atomic.Pointer[time.Time] // monotonic clock base, written by Start only
 	submitCh  chan timerCmd             // MPSC submit channel (single channel keeps FIFO-ordered)
 	exitCh    chan struct{}             // exit channel
+	done      chan struct{}             // closed once on Stop; unblocks pending submits
 	nodeMap   map[uint64]*timerNode     // id → *timerNode (driver goroutine only)
 	activeNum atomic.Int64              // active timer count
 	tickDur   time.Duration             // tick interval as Duration
@@ -95,6 +97,7 @@ func NewTimeWheelWithHint(tick time.Duration, hint int) *TimeWheel {
 	}
 	tw := &TimeWheel{
 		submitCh: make(chan timerCmd, SUBMIT_CAP),
+		done:     make(chan struct{}),
 		nodeMap:  make(map[uint64]*timerNode, hint),
 		tickDur:  tick,
 	}
@@ -138,6 +141,7 @@ func (tw *TimeWheel) Stop() {
 		return
 	}
 	tw.stopped.Store(true)
+	close(tw.done)
 	close(tw.exitCh)
 	tw.wg.Wait()
 	tw.exitCh = nil
@@ -151,11 +155,17 @@ func (tw *TimeWheel) ActiveCount() int64 {
 // ---- MPSC ----
 
 // submitAdd enqueues a node to be inserted by the driver goroutine. Thread-safe.
-func (tw *TimeWheel) submitAdd(node *timerNode) {
+// Returns false if the command was dropped because the wheel is stopped.
+func (tw *TimeWheel) submitAdd(node *timerNode) bool {
 	if tw.stopped.Load() {
-		return
+		return false
 	}
-	tw.submitCh <- &addCmd{node: node}
+	select {
+	case tw.submitCh <- &addCmd{node: node}:
+		return true
+	case <-tw.done:
+		return false
+	}
 }
 
 // submitRemove enqueues a timer id to be removed by the driver goroutine. Thread-safe.
@@ -163,7 +173,10 @@ func (tw *TimeWheel) submitRemove(id uint64) {
 	if tw.stopped.Load() {
 		return
 	}
-	tw.submitCh <- &removeCmd{id: id}
+	select {
+	case tw.submitCh <- &removeCmd{id: id}:
+	case <-tw.done:
+	}
 }
 
 // submitNext enqueues a dynamic next-delay callback update for the driver. Thread-safe.
@@ -171,7 +184,10 @@ func (tw *TimeWheel) submitNext(id uint64, fn func() time.Duration) {
 	if tw.stopped.Load() {
 		return
 	}
-	tw.submitCh <- &nextCmd{id: id, fn: fn}
+	select {
+	case tw.submitCh <- &nextCmd{id: id, fn: fn}:
+	case <-tw.done:
+	}
 }
 
 // drainCmds processes any backlogged commands (driver goroutine only).

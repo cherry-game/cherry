@@ -60,7 +60,9 @@ func (t *Timer) Start() {
 		node.nextFunc = t.nextFunc
 	}
 	t.node = node
-	t.tw.submitAdd(node)
+	if !t.tw.submitAdd(node) {
+		t.node = nil
+	}
 }
 
 // Stop cancels the timer immediately: the running flag is cleared atomically, so
