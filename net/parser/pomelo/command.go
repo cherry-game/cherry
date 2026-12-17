@@ -13,6 +13,9 @@ import (
 
 // Command holds the parser-level configuration shared by all agents, including
 // heartbeat timing, handshake payload, and the registered packet/data-route handlers.
+// A Command must be created with NewCommand(): its default fields and maps such as
+// sysData and onPacketFuncMap are initialized by the constructor, and a zero-value
+// &Command{} will panic in Init when it writes to those nil maps.
 // Fields are private; configure via methods before Gate.Load() starts agents.
 type (
 	Command struct {
@@ -42,7 +45,8 @@ const (
 	DataSerializer = "serializer" // serializer name
 )
 
-// NewCommand creates a Command with default values.
+// NewCommand creates a Command with default values and initialized maps.
+// Always construct a Command through NewCommand(); do not use a zero-value &Command{}.
 func NewCommand() *Command {
 	return &Command{
 		writeBacklog:       64,
@@ -59,6 +63,8 @@ func NewCommand() *Command {
 
 // Init initializes the command layer: fills sysData, pre-encodes handshake/heartbeat packets,
 // and installs the default packet handlers.
+// Configuration must be completed before Gate.Load() calls Init; the command is
+// immutable at runtime once agents are serving.
 func (p *Command) Init(app cfacade.IApplication) {
 	p.SetData(DataHeartbeat, p.heartbeatTime.Seconds())
 	p.SetData(DataDict, p.codec.Dictionary())

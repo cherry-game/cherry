@@ -28,10 +28,11 @@ type (
 		Running() bool                     // whether the application is running
 		DieChan() chan bool                // closed when application shuts down
 		IsFrontend() bool                  // whether this is a frontend node
-		Register(components ...IComponent) // register components (before startup)
-		Find(name string) IComponent       // find a component by name
-		Remove(name string) IComponent     // remove a component by name
-		All() []IComponent                 // list all registered components
+		Register(components ...IComponent) // register custom components (before startup)
+		Find(name string) IComponent       // find a custom component by name
+		Remove(name string) IComponent     // remove a custom component by name
+		All() []IComponent                 // list custom components in registration order
+		OnStartup(fn ...func())            // register startup hooks (called after OnAfterInit, before running)
 		OnShutdown(fn ...func())           // register shutdown hooks (called in registration order)
 		Startup()                          // start the application (blocks until shutdown)
 		Shutdown()                         // shut down the application

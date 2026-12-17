@@ -16,21 +16,27 @@ const (
 )
 
 // Codec holds the simple parser configuration: heartbeat timing, buffer sizes,
-// byte order, routing table, and the data-route callback. Configure it through
-// Actor methods before Load starts the parser.
+// maximum data length, byte order, routing table, and the data-route callback.
+// A Codec must be created with NewCodec(); the zero value is not usable because
+// parseHeader and packing rely on fields such as maxDataLength and endian being
+// initialized by the constructor, with no zero-value fallback. Configure it
+// through Actor methods before Load starts the parser.
 type Codec struct {
-	heartbeatTime   time.Duration
-	writeBacklog    int
-	endian          binary.ByteOrder
-	nodeRouteMap    map[uint32]*NodeRoute
-	onDataRouteFunc DataRouteFunc
+	heartbeatTime   time.Duration         // agent heartbeat interval
+	writeBacklog    int                   // write/pending channel buffer size
+	maxDataLength   uint32                // maximum accepted data payload size in bytes
+	endian          binary.ByteOrder      // byte order for message headers
+	nodeRouteMap    map[uint32]*NodeRoute // message id → node route
+	onDataRouteFunc DataRouteFunc         // data message routing callback
 }
 
-// NewCodec creates a Codec with default simple-protocol settings.
+// NewCodec creates a Codec with default simple-protocol settings. This is the
+// only valid way to construct a Codec; a zero-value Codec is not usable.
 func NewCodec() *Codec {
 	return &Codec{
 		heartbeatTime:   60 * time.Second,
 		writeBacklog:    64,
+		maxDataLength:   dataLength,
 		endian:          binary.BigEndian,
 		nodeRouteMap:    make(map[uint32]*NodeRoute),
 		onDataRouteFunc: DefaultDataRoute,
@@ -50,6 +56,14 @@ func (c *Codec) SetHeartbeatTime(t time.Duration) {
 func (c *Codec) SetWriteBacklog(backlog int) {
 	if backlog > 0 {
 		c.writeBacklog = backlog
+	}
+}
+
+// SetMaxDataLength sets the maximum allowed data payload size in bytes.
+// A zero size is ignored.
+func (c *Codec) SetMaxDataLength(size uint32) {
+	if size > 0 {
+		c.maxDataLength = size
 	}
 }
 
@@ -109,6 +123,12 @@ func (c *Codec) ReadMessage(conn net.Conn) (Message, bool, error) {
 		return NoneMessage, true, err
 	}
 
+	// A peer closing early can make io.ReadAll return truncated data with a nil
+	// error, so a short payload must be rejected explicitly.
+	if len(msgData) < int(msg.Len) {
+		return NoneMessage, true, cerr.PacketMsgSmallerThanExpected
+	}
+
 	msg.Data = msgData
 
 	return msg, false, nil
@@ -132,7 +152,7 @@ func (c *Codec) parseHeader(header []byte) (Message, error) {
 		return msg, err
 	}
 
-	if msg.Len > dataLength {
+	if msg.Len > c.maxDataLength {
 		return msg, cerr.PacketSizeExceed
 	}
 

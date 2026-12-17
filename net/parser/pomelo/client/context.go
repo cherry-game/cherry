@@ -22,11 +22,8 @@ func NewRequestContext(t time.Duration) RequestContext {
 	}
 }
 
-// Close closes the response channel and stops the ticker.
+// Close stops the timeout ticker. Chan is intentionally left open: a late
+// response may still be delivered concurrently after the caller exits via select.
 func (p *RequestContext) Close() {
-	if p.Chan != nil {
-		close(p.Chan)
-	}
-
 	p.Ticker.Stop()
 }

@@ -26,32 +26,42 @@ func NewGate(app cfacade.IApplication) *Gate {
 		panic("App is nil.")
 	}
 
-	gate := &Gate{
-		app:        app,
-		cmd:        NewCommand(),
+	return &Gate{
+		app: app,
+		cmd: NewCommand(),
+		newAgentFunc: func(agent *Agent) cfacade.IActorHandler {
+			return NewAgentActor(agent)
+		},
 		connectors: make([]cfacade.IConnector, 0),
 	}
-
-	// init command
-	gate.cmd.Init(app)
-
-	return gate
 }
 
 // Load initializes the command layer and starts all registered connectors.
+// The command is initialized here so the handshake packet and default packet
+// handlers reflect the final configuration set before Load.
 func (p *Gate) Load() {
 	if p.app != nil && p.app.Running() {
-		clog.Warnf("[Load] Gate is already running.")
+		clog.Warnf("Gate is already running.")
 		return
 	}
 
+	if p.app == nil {
+		panic("App is nil. Please call SetApp or use NewGate.")
+	}
+
+	// Defensive guard for a Gate constructed directly instead of via NewGate.
 	if p.newAgentFunc == nil {
-		panic("[Load] newAgentFunc is nil. Please call the SetNewAgentFunc(...) method add IActorHandler.")
+		panic("New agent function is nil. Please call the SetNewAgentFunc(...) method add IActorHandler.")
 	}
 
 	if len(p.connectors) < 1 {
-		panic("[Load] connectors is nil. Please call the AddConnector(...) method add IConnector.")
+		panic("Connectors is nil. Please call the AddConnector(...) method add IConnector.")
 	}
+
+	if p.cmd == nil {
+		p.cmd = NewCommand()
+	}
+	p.cmd.Init(p.app)
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.onConnect)
@@ -63,10 +73,25 @@ func (p *Gate) App() cfacade.IApplication {
 	return p.app
 }
 
+// SetApp injects the Application when composing Gate instead of using NewGate.
+// Call it before Gate.Load(); a nil app is ignored, and changes after the
+// application is running are ignored.
+func (p *Gate) SetApp(app cfacade.IApplication) {
+	if app == nil {
+		return
+	}
+	if p.app != nil && p.app.Running() {
+		clog.Errorf("Gate is already running; configuration change ignored.")
+		return
+	}
+
+	p.app = app
+}
+
 // AddConnector registers a connector that will be started when the parser loads.
 func (p *Gate) AddConnector(connector cfacade.IConnector) {
 	if p.app != nil && p.app.Running() {
-		clog.Errorf("[AddConnector] Gate is already running; configuration change ignored.")
+		clog.Errorf("Gate is already running; configuration change ignored.")
 		return
 	}
 
@@ -79,15 +104,36 @@ func (p *Gate) Connectors() []cfacade.IConnector {
 }
 
 // Command returns the protocol config, for building custom Agents.
+// It is initialized by Gate.Load(); configure it before Load via SetCommand or
+// Command().Set*, and treat it as immutable once Load starts.
 func (p *Gate) Command() *Command {
 	return p.cmd
 }
 
-// SetNewAgentFunc sets the per-connection agent actor factory (AgentActor by default).
-// Business can return its own subclass of AgentActor.
+// SetCommand replaces the default Command with a pre-configured instance.
+// cmd must be created with NewCommand() and configured before passing it in;
+// a zero-value &Command{} is invalid and will panic during Init because its
+// maps are nil. Configure it before Gate.Load(); the command is immutable once
+// Load starts. A nil command is ignored, and changes after the application is
+// running are ignored.
+func (p *Gate) SetCommand(cmd *Command) {
+	if cmd == nil {
+		return
+	}
+	if p.app != nil && p.app.Running() {
+		clog.Errorf("Gate is already running; configuration change ignored.")
+		return
+	}
+
+	p.cmd = cmd
+}
+
+// SetNewAgentFunc overrides the per-connection agent actor factory.
+// The default is NewAgentActor; business can return its own subclass of AgentActor.
+// Call it before Gate.Load() to replace the default.
 func (p *Gate) SetNewAgentFunc(fn func(agent *Agent) cfacade.IActorHandler) {
 	if p.app != nil && p.app.Running() {
-		clog.Errorf("[SetNewAgentFunc] Gate is already running; configuration change ignored.")
+		clog.Errorf("Gate is already running; configuration change ignored.")
 		return
 	}
 
@@ -105,6 +151,10 @@ func (p *Gate) onConnect(conn net.Conn) {
 
 	if _, err := p.app.ActorSystem().CreateActor(string(sid), newAgentHandler); err != nil {
 		clog.Warnf("Create agent actor fail. err = %v", err)
+		if closeErr := conn.Close(); closeErr != nil {
+			clog.Warnf("Close agent conn fail. sid = %s, err = %v", sid, closeErr)
+		}
+		return
 	}
 
 	BindSID(agent)

@@ -16,6 +16,7 @@ import (
 type (
 	Actor struct {
 		cactor.Base
+		app            cfacade.IApplication
 		agentActorID   string
 		connectors     []cfacade.IConnector
 		onNewAgentFunc OnNewAgentFunc
@@ -25,13 +26,17 @@ type (
 	OnNewAgentFunc func(newAgent *Agent)
 )
 
-// NewActor creates a new simple parser Actor with the given agent actor id.
-func NewActor(agentActorID string) *Actor {
+// NewActor creates a new simple parser Actor bound to the given application.
+func NewActor(app cfacade.IApplication, agentActorID string) *Actor {
+	if app == nil {
+		panic("App is nil.")
+	}
 	if agentActorID == "" {
 		panic("agentActorID is empty.")
 	}
 
 	parser := &Actor{
+		app:          app,
 		agentActorID: agentActorID,
 		connectors:   make([]cfacade.IConnector, 0),
 		codec:        NewCodec(),
@@ -46,13 +51,13 @@ func (p *Actor) OnInit() {
 }
 
 // Load starts the parser: creates the agent actor and starts all registered connectors.
-func (p *Actor) Load(app cfacade.IApplication) {
+func (p *Actor) Load() {
 	if len(p.connectors) < 1 {
 		panic("Connectors is nil. Please call the AddConnector(...) method add IConnector.")
 	}
 
-	//  Create agent actor
-	if _, err := app.ActorSystem().CreateActor(p.agentActorID, p); err != nil {
+	// Create agent actor
+	if _, err := p.app.ActorSystem().CreateActor(p.agentActorID, p); err != nil {
 		clog.Panicf("Create agent actor fail. err = %+v", err)
 	}
 
@@ -105,6 +110,12 @@ func (p *Actor) SetHeartbeatTime(t time.Duration) {
 // Values less than or equal to 0 are ignored.
 func (p *Actor) SetWriteBacklog(backlog int) {
 	p.codec.SetWriteBacklog(backlog)
+}
+
+// SetMaxDataLength sets the maximum allowed data payload size in bytes.
+// A zero size is ignored.
+func (p *Actor) SetMaxDataLength(size uint32) {
+	p.codec.SetMaxDataLength(size)
 }
 
 // SetEndian sets the byte order used for encoding/decoding message headers.

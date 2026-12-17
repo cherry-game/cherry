@@ -3,7 +3,7 @@ package simple
 // Package-level message constants.
 const (
 	headLength        = 8    // header size: MID uint32(4 bytes) + DataLen uint32(4 bytes)
-	dataLength uint32 = 4096 // maximum allowed data payload size
+	dataLength uint32 = 4096 // default maximum allowed data payload size
 )
 
 var (

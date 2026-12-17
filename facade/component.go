@@ -60,7 +60,7 @@ func (*Component) Init() {
 }
 
 // OnAfterInit is called after ALL components have been Init'd.
-// Override to access other components via p.App().Find(...).
+// Override to access other custom components via p.App().Find(...).
 func (*Component) OnAfterInit() {
 }
 

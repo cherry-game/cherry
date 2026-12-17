@@ -29,7 +29,7 @@ type (
 		cfacade.IApplication                      // app
 		conn                 net.Conn             // low-level conn fd
 		state                atomic.Int32         // current agent state
-		sid                  cfacade.SID          // connection identity, set once at creation
+		sid                  cfacade.SID          // connection identity: unique per connection, set once at creation
 		uid                  atomic.Int64         // bound user id: written by Bind, read from several goroutines
 		ip                   string               // connection identity, set once at creation
 		agentPath            string               // the parser actor this connection belongs to, set once at creation
@@ -56,9 +56,15 @@ type (
 // literal written elsewhere has no connection, no channels and no session data.
 // Binding it into the lookup maps afterwards is the caller's job — see BindSID.
 //
+// NewAgent builds its own default Codec and is intended for standalone use or
+// tests. Connections created by the parser Actor via newAgent share that Actor's
+// Codec, so business code should configure the parser through Actor.Set* methods.
+//
 // sid and agentPath are connection identity: they are captured here and never
-// change, so any goroutine may read them. The session key/values start empty and
-// are reached through Data.
+// change, so any goroutine may read them. sid is generated when the connection
+// is accepted, is unique per connection, and is never reused: one sid maps to
+// exactly one Agent/connection and is never rebound to a different uid. The
+// session key/values start empty and are reached through Data.
 func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
 	return newAgent(app, NewCodec(), conn, sid, agentPath)
 }
@@ -241,6 +247,11 @@ func (a *Agent) Kick(mid uint32, reason interface{}, closed bool) {
 	}
 }
 
+// Close signals the agent to shut down by setting state to AgentClosed,
+// closing chDie, and closing the connection to unblock readChan/writeChan if
+// either is stuck in conn.Read or conn.Write. Actual teardown (Unbind,
+// callbacks, final conn.Close) still happens in writeChan's defer via
+// closeClean. Safe to call multiple times — only the first call takes effect.
 func (a *Agent) Close() {
 	if a.SetState(AgentClosed) {
 		select {
@@ -248,7 +259,11 @@ func (a *Agent) Close() {
 		default:
 			close(a.chDie)
 		}
-		a.conn.SetWriteDeadline(time.Now().Add(-1))
+		// Close the connection to unblock a goroutine stuck on conn.Read/Write;
+		// teardown still executes in writeChan via closeClean.
+		if a.conn != nil {
+			_ = a.conn.Close()
+		}
 	}
 }
 

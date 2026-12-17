@@ -38,6 +38,7 @@ func (a *mockApp) Register(...cfacade.IComponent)    {}
 func (a *mockApp) Find(string) cfacade.IComponent    { return nil }
 func (a *mockApp) Remove(string) cfacade.IComponent  { return nil }
 func (a *mockApp) All() []cfacade.IComponent         { return nil }
+func (a *mockApp) OnStartup(...func())               {}
 func (a *mockApp) OnShutdown(...func())              {}
 func (a *mockApp) Startup()                          {}
 func (a *mockApp) Shutdown()                         {}

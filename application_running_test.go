@@ -7,6 +7,7 @@ import (
 
 	ctime "github.com/cherry-game/cherry/extend/time"
 	cfacade "github.com/cherry-game/cherry/facade"
+	cactor "github.com/cherry-game/cherry/net/actor"
 	cserializer "github.com/cherry-game/cherry/net/serializer"
 )
 
@@ -20,16 +21,17 @@ func (testNode) RpcAddress() string            { return "" }
 func (testNode) Settings() cfacade.ProfileJSON { return nil }
 func (testNode) Enabled() bool                 { return true }
 
-// newTestApplication builds an Application directly, bypassing NewAppNode's
-// profile-backed logger setup.
-func newTestApplication(mode NodeMode) *Application {
-	return &Application{
-		INode:      testNode{},
-		serializer: cserializer.NewProtobuf(),
-		nodeMode:   mode,
-		startTime:  ctime.Now(),
-		dieChan:    make(chan bool),
-	}
+// newTestBuilder builds an AppBuilder with a minimal Application, bypassing
+// NewApp's profile-backed logger setup.
+func newTestBuilder(mode NodeMode) *AppBuilder {
+	builder := &AppBuilder{}
+	builder.Application.INode = testNode{}
+	builder.Application.serializer = cserializer.NewProtobuf()
+	builder.Application.nodeMode = mode
+	builder.Application.startTime = ctime.Now()
+	builder.Application.dieChan = make(chan bool)
+	builder.Application.actorSystem = cactor.NewSystem()
+	return builder
 }
 
 // recorderComponent records lifecycle events for OnRunning tests.
@@ -72,7 +74,8 @@ func (c *recorderComponent) record(stage string) {
 // Init/OnAfterInit hooks, is invoked in registration order, and observes a
 // running application.
 func TestOnRunning_AfterRunningInOrder(t *testing.T) {
-	app := newTestApplication(Standalone)
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
 
 	var mu sync.Mutex
 	var events []string
@@ -86,7 +89,7 @@ func TestOnRunning_AfterRunningInOrder(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		app.Startup()
+		builder.Startup()
 		close(done)
 	}()
 

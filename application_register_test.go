@@ -39,7 +39,8 @@ func (p *registerDuringInitComponent) OnRunning() {
 // once Startup has begun (e.g. during Init) are rejected instead of joining
 // with a partial lifecycle.
 func TestRegisterRejectedAfterStartupBegins(t *testing.T) {
-	app := newTestApplication(Standalone)
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
 
 	extra := &registerExtraComponent{name: "extra"}
 	comp := &registerDuringInitComponent{
@@ -51,7 +52,7 @@ func TestRegisterRejectedAfterStartupBegins(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		app.Startup()
+		builder.Startup()
 		close(done)
 	}()
 
@@ -78,5 +79,31 @@ func TestRegisterRejectedAfterStartupBegins(t *testing.T) {
 	app.Register(&registerExtraComponent{name: "after"})
 	if app.Find("after") != nil {
 		t.Fatal("component registered after Startup should be rejected")
+	}
+
+	if app.Remove("comp") != nil {
+		t.Fatal("component removed after Startup should be rejected")
+	}
+	if app.Find("comp") == nil {
+		t.Fatal("component should remain registered after rejected Remove")
+	}
+
+	app.OnShutdown(func() {})
+	if len(app.onShutdownFn) != 0 {
+		t.Fatal("OnShutdown called after Startup should be rejected")
+	}
+
+	app.OnStartup(func() {})
+	if len(app.onStartupFn) != 0 {
+		t.Fatal("OnStartup called after Startup should be rejected")
+	}
+
+	builder.SetCluster(&testClusterComponent{})
+	if builder.cluster != nil {
+		t.Fatal("SetCluster after Startup should be rejected")
+	}
+	builder.SetNetParser(&testNetParser{})
+	if builder.netParser != nil {
+		t.Fatal("SetNetParser after Startup should be rejected")
 	}
 }

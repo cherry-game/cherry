@@ -113,8 +113,13 @@ func (p *Message) Clone() *Message {
 	return clone
 }
 
-// TargetPath lazily parses the Target field into an ActorPath.
-// Result is cached for the lifetime of the message.
+// TargetPath lazily parses the Target field into an ActorPath and caches the
+// result on the Message. It returns nil when Target is not a valid
+// "node.actor" or "node.actor.child" path.
+//
+// The cache is a plain field, not synchronized: after the message is posted it
+// has a single consumer (the target Actor), so do not call TargetPath
+// concurrently from multiple goroutines.
 func (p *Message) TargetPath() *ActorPath {
 	if p.targetPath == nil {
 		p.targetPath, _ = ToActorPath(p.Target)

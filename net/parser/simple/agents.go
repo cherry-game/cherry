@@ -23,7 +23,9 @@ func BindSID(agent *Agent) {
 	agentMu.Unlock()
 }
 
-// Bind associates a uid with an existing sid.
+// Bind associates a uid with an existing sid. A sid is unique to one
+// connection/Agent and is not rebound to a different uid; duplicate login is a
+// different sid binding the same uid.
 // Returns any previously bound agent for the same uid (duplicate login).
 func Bind(sid cfacade.SID, uid cfacade.UID) (*Agent, error) {
 	if sid == "" {

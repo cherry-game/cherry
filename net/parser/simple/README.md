@@ -18,7 +18,7 @@
 ```
 // 构建简单的网络数据包解析器
 func buildSimpleParser(app *cherry.AppBuilder) cfacade.INetParser {
-    agentActor := simple.NewActor("user")
+    agentActor := simple.NewActor(app, "user")
     agentActor.AddConnector(cconnector.NewTCP(":10011"))
     agentActor.AddConnector(cconnector.NewWS(app.Address()))
 	

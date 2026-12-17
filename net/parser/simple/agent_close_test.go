@@ -3,6 +3,8 @@ package simple
 import (
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,5 +52,115 @@ func TestAddOnCloseAfterRunRejected(t *testing.T) {
 	agent.AddOnClose(func(*Agent) {})
 	if len(agent.onCloseFunc) != 0 {
 		t.Fatalf("AddOnClose appended after Run: len=%d", len(agent.onCloseFunc))
+	}
+}
+
+// blockingCloseConn blocks Read and Write until Close is called, mimicking a
+// stalled connection so tests can verify that Agent.Close unblocks both sides.
+type blockingCloseConn struct {
+	readEntered  chan struct{}
+	writeEntered chan struct{}
+	closed       chan struct{}
+	closeOnce    sync.Once
+	closeCalls   atomic.Int32
+}
+
+func newBlockingCloseConn() *blockingCloseConn {
+	return &blockingCloseConn{
+		readEntered:  make(chan struct{}, 1),
+		writeEntered: make(chan struct{}, 1),
+		closed:       make(chan struct{}),
+	}
+}
+
+func (c *blockingCloseConn) Read([]byte) (int, error) {
+	select {
+	case c.readEntered <- struct{}{}:
+	default:
+	}
+	<-c.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (c *blockingCloseConn) Write(b []byte) (int, error) {
+	select {
+	case c.writeEntered <- struct{}{}:
+	default:
+	}
+	<-c.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (c *blockingCloseConn) Close() error {
+	c.closeCalls.Add(1)
+	c.closeOnce.Do(func() {
+		close(c.closed)
+	})
+	return nil
+}
+
+func (c *blockingCloseConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (c *blockingCloseConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (c *blockingCloseConn) SetDeadline(time.Time) error      { return nil }
+func (c *blockingCloseConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *blockingCloseConn) SetWriteDeadline(time.Time) error { return nil }
+
+// TestCloseUnblocksBlockedWriteAndRunsTeardown verifies that Close closes the
+// connection to wake a writeChan stuck in conn.Write, allowing writeChan to
+// finish teardown and run onClose callbacks.
+func TestCloseUnblocksBlockedWriteAndRunsTeardown(t *testing.T) {
+	conn := newBlockingCloseConn()
+	agent := NewAgent(nil, conn, cfacade.SID("close-blocked"), "node.close-blocked")
+
+	teardown := make(chan struct{}, 1)
+	agent.AddOnClose(func(*Agent) {
+		teardown <- struct{}{}
+	})
+
+	agent.Run()
+
+	// Queue a raw write and wait until writeChan is blocked in conn.Write.
+	agent.SendRaw([]byte("blocked-write"))
+	select {
+	case <-conn.writeEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writeChan did not enter conn.Write")
+	}
+
+	// readChan should also be blocked in conn.Read.
+	select {
+	case <-conn.readEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readChan did not enter conn.Read")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		agent.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocked")
+	}
+
+	select {
+	case <-teardown:
+	case <-time.After(5 * time.Second):
+		t.Fatal("onClose callback did not run after Close")
+	}
+
+	// closeClean performs a final conn.Close after callbacks; observing the
+	// second call confirms teardown reached the end.
+	deadline := time.Now().Add(5 * time.Second)
+	for conn.closeCalls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := conn.closeCalls.Load(); got < 2 {
+		t.Fatalf("conn.Close called %d times, want at least 2 (Close + closeClean)", got)
+	}
+	if !agent.IsClosed() {
+		t.Fatal("agent state is not AgentClosed")
 	}
 }

@@ -158,6 +158,7 @@ func Decode(data []byte, codec *Codec) (Message, error) {
 
 	if m.Type == Request || m.Type == Response {
 		id := uint(0)
+		terminated := false
 		// little end byte order
 		// WARNING: must can be stored in 64 bits integer
 		// variant length encode
@@ -166,40 +167,46 @@ func Decode(data []byte, codec *Codec) (Message, error) {
 			id += uint(b&0x7F) << uint(7*(i-offset))
 			if b < 128 {
 				offset = i + 1
+				terminated = true
 				break
 			}
 		}
+		// truncated varint without a terminating byte
+		if !terminated {
+			return nilMessage, cerr.MessageInvalid
+		}
 		m.ID = id
-	}
-
-	if offset > len(data) {
-		return nilMessage, cerr.MessageInvalid
 	}
 
 	m.Error = flag&ErrorMask == ErrorMask
 
 	if Routable(m.Type) {
 		if flag&RouteCompressMask == 1 {
+			// compressed route: two-byte dictionary code
+			if offset+2 > len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			m.routeCompressed = true
-			code := binary.BigEndian.Uint16(data[offset:(offset + 2)])
+			code := binary.BigEndian.Uint16(data[offset : offset+2])
 			route, found := codec.GetRoute(code)
 			if !found {
 				return nilMessage, cerr.MessageRouteNotFound
 			}
 			m.Route = route
 			offset += 2
-
 		} else {
-			m.routeCompressed = false
+			// uncompressed route: one-byte length followed by route bytes
+			if offset >= len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			rl := data[offset]
 			offset++
+			if offset+int(rl) > len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			m.Route = string(data[offset:(offset + int(rl))])
 			offset += int(rl)
 		}
-	}
-
-	if offset > len(data) {
-		return nilMessage, cerr.MessageInvalid
 	}
 
 	m.Data = data[offset:]
