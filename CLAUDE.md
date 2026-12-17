@@ -29,23 +29,22 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 
 1. `Configure(...)` / `ConfigureNode(...)` returns an `AppBuilder` wrapping `Application`.
 2. `AppBuilder.Startup()`:
-   - Cluster mode: registers `cluster_component` (default NATS) and `discovery_component`.
-   - Registers `actor_component`.
+   - Cluster mode: sets `cluster` (default NATS) and `discovery`.
    - Registers custom components and actor handlers (`Register`, `AddActors`, `SetActorOptions`).
+   - Composes `startupComponents` / `shutdownComponents` (and the filtered `customComponents`) and hands them to `Application`; `Application` only executes these lists.
    - Calls `Application.Startup()`.
-3. `Application.Startup()`:
-   - Registers the parser's connectors as components when `netParser` is set.
-   - Runs `Set → Init → OnAfterInit` for every component in registration order.
-   - Frontend without a parser panics; otherwise `netParser.Load(app)` assembles connectors, sessions and agent Actors.
-   - Sets the application to running, then calls `OnRunning()` for every component in registration order.
+3. `Application.Startup()` (executes the lists composed by AppBuilder):
+   - `Set` / `Init` / `OnAfterInit` / `OnRunning`: `cluster → discovery → custom → actorSystem → connectors` (actorSystem creates `AddActors` actors after custom components; its time wheel starts in the `Set` pass before any `Init`).
+   - Runs `onStartupFn` callbacks after `OnAfterInit` and before running (AppBuilder registers `netParser.Load()` here for frontends; missing frontend parser panics).
+   - Sets the application to running, then `OnRunning`.
    - Blocks until a signal or `Shutdown()`.
-4. Shutdown: `OnShutdown` callbacks run first, then components in reverse registration order through `OnBeforeStop`, then `OnStop`.
+4. Shutdown: `OnShutdown` callbacks run first, then `OnBeforeStop` and `OnStop` in order `connectors → actorSystem → custom (registration order) → discovery → cluster`.
 
 ## Key Conventions
 
 - Actor path format: `{nodeID}.{actorID}` or `{nodeID}.{actorID}.{childID}`
-- Component `Name()` must be globally unique; `Application.Register()` is ignored after startup, and duplicate names log an error and are skipped
-- `actor_component`, `cluster_component` and `discovery_component` are registered automatically — never register them manually
+- Component `Name()` must be globally unique; `Application.Register()` is ignored after startup, and duplicate names panic during `AppBuilder` composition
+- `actor_component`, `cluster_component` and `discovery_component` are framework-managed built-in components — never register them manually
 - `OnRunning()` runs on the main goroutine after the application reaches running state; keep it non-blocking (start goroutines/timers). It is a no-op on the embedded `Component` base, so embedders remain source-compatible.
 - `Application.Startup()` blocks until shutdown, not "init and return"
 - `Message` is a plain GC-managed object: `GetMessage()` → fill fields → `PostLocal/PostRemote`. No pooling or explicit release. Use `Clone()` when delivering one message to multiple targets

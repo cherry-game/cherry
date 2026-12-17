@@ -70,7 +70,7 @@ cherry.Configure("etc/profile/dev.json", "game-1", true, cherry.Cluster).
 Register → Set → Init → OnAfterInit → (运行中) → OnBeforeStop → OnStop
 ```
 
-组件按注册的逆序停止。通过 `SIGINT` / `SIGQUIT` / `SIGTERM` 信号触发优雅关闭。
+业务组件按注册顺序停止；框架内置组件（connectors、ActorSystem、discovery、cluster）由框架按固定顺序手工驱动。通过 `SIGINT` / `SIGQUIT` / `SIGTERM` 信号触发优雅关闭。
 
 ### Actor 模型
 

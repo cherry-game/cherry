@@ -27,52 +27,67 @@ Configure / ConfigureNode
 AppBuilder.Register(custom components...)
 ```
 
-- `Cluster` 模式：框架会在 `AppBuilder.Startup()` 中自动注册 cluster 和 discovery。
-- `Standalone` 模式：不注册 cluster、discovery，`App().Cluster()` / `App().Discovery()` 为 nil。
-- `Application.Register` 在 `Running()` 之后调用会直接被忽略；组件名重复会报错并跳过。
+- `AppBuilder` 匿名嵌入 `Application`（值，不是指针），`IApplication` 方法直接提升；`Register` 初始化前后由 `Application.Register` 校验并写入 `customComponents`；`Configure` / `ConfigureNode` 在 Builder 内部构建 `Application`，`NewApp` / `NewAppNode` 保留给不经过 Builder 直接使用 `Application` 的开发者。
+- `Cluster` 模式：框架会在 `AppBuilder.Startup()` 中设置 cluster 和 discovery。
+- `Standalone` 模式：不设置 cluster、discovery，`App().Cluster()` / `App().Discovery()` 为 nil。
+- 组件分为两类：业务组件 `customComponents`（`Register` 注册）与框架内置组件（cluster / discovery / actorSystem / parser connectors）。**组件编排集中在 `AppBuilder`**：`AppBuilder.Startup()` 组装有序组件列表并在启动前交给 `Application`，`Application` 只管理三个列表：`startupComponents`（启动时全部组件）、`shutdownComponents`（停止时全部组件）、`customComponents`（仅业务组件，供 Find/All/Remove）。
+- `Find` / `All` / `Remove` 仅面向 `customComponents`，不会查找、暴露或移除内置组件（`All` 按 custom 注册顺序返回切片拷贝）。
+- `Application.Register` / `Application.Remove` / `Application.OnStartup` / `Application.OnShutdown` 仅允许在 `Startup()` 前（`state == Init`）调用，之后调用会被忽略；组件名唯一性（内置组件 / 业务组件 / parser connectors 之间）由 `AppBuilder.composeComponents()` 统一检查，重名直接 panic。
 
-### 2.2 `AppBuilder.Startup()` 注册顺序
+### 2.2 组件构成与启动顺序
 
 ```text
-Cluster 模式:
+AppBuilder.Startup():
+  Cluster 模式: 设置 cluster_component（NATS 传输）与 discovery_component（由 profile.cluster.discovery.mode 决定：default / nats / etcd）
+  注册业务组件（customComponents）
+  解析 parser connectors（重名校验）
+  组装 startupComponents / shutdownComponents 并交给 Application
+  注册启动回调 onStartupFn（前端 netParser.Load）
+
+启动列表 startupComponents 固定顺序（由 AppBuilder 编排）：
   1. cluster_component     （NATS 传输）
-  2. discovery_component   （由 profile.cluster.discovery.mode 决定：default / nats / etcd）
-3. actor_component         （ActorSystem）
-4. 业务组件
-5. Application.Startup() 中追加的 parser connectors（如果有前端 parser）
+  2. discovery_component   （发现服务）
+  3. 业务组件              （customComponents，注册顺序）
+  4. actor_component       （ActorSystem）
+  5. parser connectors     （netParser.Connectors()，如果有前端 parser）
 ```
 
 ### 2.3 `Application.Startup()` 钩子顺序
 
 ```text
-for c: c.Set(app)          // 注入 Application
-for c: c.Init()            // 按注册顺序
-for c: c.OnAfterInit()     // 按注册顺序，此时所有组件 Init 已完成
-if isFrontend: netParser.Load(app) // 启动 connectors、装配 Session/Agent Actor
+Set / Init / OnAfterInit: 遍历 startupComponents
+onStartupFn: 启动回调（AppBuilder 在此注册前端 netParser.Load）
 running = 1
-for c: c.OnRunning()       // Running 置位后，按注册顺序
+OnRunning: 遍历 startupComponents
 阻塞等待退出信号或 Application.Shutdown()
 ```
 
+即 Set/Init/OnAfterInit/OnRunning 都按 `cluster → discovery → customComponents → actorSystem → connectors` 顺序执行。
+
 要点：
 
-- `OnAfterInit()` 在“所有组件 `Init()` 完成”之后调用；它适合做跨组件装配。
-- `OnRunning()` 在 `running=1` 之后、按注册顺序调用；应保持非阻塞，用它启动心跳/后台循环（discovery 的 ticker 就在这里启动）。
-- 前端节点必须有 `netParser`，否则启动 panic。
+- 启动顺序固定为 `cluster → discovery → 业务组件 → actorSystem → parser connectors`。
+- `actorSystem` 放在业务组件之后：`actorSystem.OnAfterInit()`（创建 `AddActors` 注册的 actor）在业务组件 `OnAfterInit()` 之后执行，自定义 actor 的 `OnInit` 可以依赖业务组件已初始化完成。
+- `actorSystem` 的时间轮在 `Set` 阶段启动；Set 阶段会遍历完整个列表后才进入 Init，因此业务组件 `Init` 中仍可创建 Actor / 使用时间轮。
+- `OnAfterInit()` 在“所有业务组件 `Init()` 完成”之后调用；它适合做跨组件装配。
+- `onStartupFn` 在 `OnAfterInit()` 之后、`running=1` 之前按注册顺序执行；前端 `netParser.Load()` 就是由 `AppBuilder` 以回调形式注册到这里，`Application` 不再包含 netParser 业务逻辑（未经 Builder 直接使用 `Application` 时，可自行 `OnStartup` 注册）。
+- `OnRunning()` 在 `running=1` 之后调用；应保持非阻塞，用它启动心跳/后台循环（discovery 的 ticker 就在这里启动）。
+- 前端节点在 AppBuilder 流程中必须有 `netParser`，否则 `onStartupFn` 执行时 panic。
 - nats 模式下 worker 在 `running=1` 之后才会注册，`Init` / `OnAfterInit` 中的跨节点 RPC 通常找不到其他节点；file 模式的成员表虽然在 `Init` 就绪，也不建议依赖启动期调用（目标节点可能尚未启动）。
-- `Startup()` 顶层有 recover：组件 `Init` / `OnAfterInit` / `OnRunning` panic 会中止启动，并可能跳过关闭流程。
+- `Startup()` 不再吞掉启动期 panic：组件 `Init` / `OnAfterInit` / `OnRunning` panic 会按 Go 默认行为向上抛出（带完整堆栈）；`defer clog.Flush()` 仍在退出前执行。
 
 ### 2.4 Actor 的创建时机
 
-- `actorSystem.OnAfterInit()` 里对每个注册的 ActorHandler 执行 `CreateActor`。
+- `actorSystem` 的 `Set()`（启动时间轮）在 Set 阶段完成；Set 阶段结束后才进入 Init，因此业务组件在 `Init` 中即可创建 Actor / 使用时间轮。
+- `actorSystem.OnAfterInit()` 在业务组件 `OnAfterInit()` 之后执行，对每个 `AddActors` 注册的 ActorHandler 执行 `CreateActor`。
 - `CreateActor` 是 `go actor.run()`，**不等待 `OnInit` 完成**。
 - `run()`：`handler.OnInit()` → `WorkerState` → 消息循环；退出时执行 `handler.OnStop()`。
 - Actor 在 `InitState` 期间收到的消息/事件会入队，`OnInit` 返回后才开始处理；`canReceive` 只拒绝 `StopState`。
 
 由此产生一个启动期事实：
 
-> 业务组件的 `OnAfterInit()` 执行时，Actor 已经被创建，但它们的 `OnInit()` 可能还没跑完。
-> Actor 的 `OnInit` 不应依赖业务组件在 `OnAfterInit` 中才准备好的状态。
+> 业务组件的 `OnAfterInit()` 执行时，`actorSystem.OnAfterInit()` 的 `AddActors` 创建尚未发生，Actor 还未创建。
+> 业务应通过 `OnAfterInit` / `OnRunning` 创建或使用 Actor，不要依赖 `AddActors` 在 custom `OnAfterInit()` 前已创建；Actor 的 `OnInit` 也不应依赖业务组件在 `OnAfterInit` 中才准备好的状态。
 
 ### 2.5 发现服务的启动时序
 
@@ -108,19 +123,21 @@ Configure/ConfigureNode
         │
         ▼
 AppBuilder.Startup
-  ├─ Register cluster / discovery（Cluster 模式）
-  ├─ Register actorSystem
-  └─ Register custom components
+  ├─ 设置 cluster / discovery（Cluster 模式）
+  ├─ 注册 custom components 并统一做重名校验
+  ├─ 解析 parser connectors
+  ├─ 组装 startupComponents / shutdownComponents 交给 Application
+  └─ 注册 onStartupFn（前端 netParser.Load）
         │
         ▼
 Application.Startup
-  ├─ Register parser connectors
-  ├─ Set → Init（全部组件）
-  ├─ OnAfterInit（全部组件）
+  ├─ Set（startupComponents：cluster → discovery → custom → actorSystem → connectors）
+  ├─ Init（startupComponents）
+  ├─ OnAfterInit（startupComponents）
   │     └─ actorSystem.OnAfterInit：CreateActor → go run() → OnInit（异步）
-  ├─ netParser.Load（前端：启动 connectors / 装配 Session、Agent Actor）
+  ├─ onStartupFn（前端：netParser.Load 启动 connectors / 装配 Session、Agent Actor）
   ├─ running = 1
-  ├─ OnRunning（全部组件；启动后台循环）
+  ├─ OnRunning（startupComponents；启动后台循环）
   └─ 阻塞等待信号 / Shutdown
 ```
 
@@ -161,29 +178,28 @@ AliasID() → OnInit() → [消息/事件/定时器循环] → OnStop()
 信号 / Application.Shutdown()
   → running = 0
   → onShutdownFn 回调
-  → 组件逆序 OnBeforeStop()
-  → 组件逆序 OnStop()
+  → OnBeforeStop：connectors → actorSystem → customComponents（注册顺序）→ discovery → cluster
+  → OnStop：connectors → actorSystem → customComponents（注册顺序）→ discovery → cluster
 ```
 
-组件注册顺序为 `[cluster, discovery, actorSystem, 业务组件, connectors]`，逆序关闭即：
+内置组件与业务组件的阶段顺序由 `AppBuilder` 编排，业务组件列表只有 `customComponents`：
 
 ```text
-connectors → 业务组件 → actorSystem → discovery → cluster
+启动：cluster → discovery → actorSystem → 业务组件 → connectors
+OnAfterInit：cluster → discovery → 业务组件 → actorSystem → connectors
+OnBeforeStop：connectors → actorSystem → 业务组件正序 → discovery → cluster
+OnStop：connectors → actorSystem → 业务组件正序 → discovery → cluster
 ```
 
-- connectors 最先停，前端先停止接入。
+- connectors 最先停止，前端先停止接入，确保关停期间不再有新用户在线。
 - nats worker 的 discovery 在 `OnStop` 中先广播 `remove` 并 flush，再关闭连接；崩溃节点仍由 master 心跳超时移除。
-- actorSystem.OnStop 会停止时间轮、Exit 所有 Actor 并等待它们退出。
+- actorSystem.OnStop 会停止时间轮、Exit 所有 Actor 并等待它们退出；它在 connectors 之后、业务组件之前停止。
 
-### 4.2 关闭期的已知顺序问题
+### 4.2 关闭期说明
 
-由于业务组件的 `OnStop` 早于 `actorSystem.OnStop`：
+`OnBeforeStop` 与 `OnStop` 均按「connectors → actorSystem → 业务组件正序 → discovery → cluster」执行：先停 connectors、actorSystem，再按注册顺序停业务组件，最后停 discovery、cluster。业务组件在 `OnStop` 关闭数据库/Redis/队列时，Actor 已经退出，避免 use-after-close；discovery/cluster 在业务资源释放后再关闭。
 
-> 业务组件释放资源时，Actor 可能仍在处理消息。
-
-如果业务组件在 `OnStop` 关闭数据库/Redis/队列，而 Actor 仍会访问这些资源，就可能出现 use-after-close。当前框架没有“先停 Actor、再释放组件资源”的强制阶段，这是已知的设计问题；在修复前，需要业务自行保证或在组件关闭前完成排空。
-
-另一个边界：`Application.Shutdown()` 向无缓冲 `dieChan` 发送；如果 `Startup` 还没走到等待循环（例如卡在某个钩子），`Shutdown` 会阻塞。
+另一个边界：`Application.Shutdown()` 通过关闭无缓冲 `dieChan` 通知启动协程，本身不阻塞；按约定它只由单 goroutine 串行调用一次（`Startup` 初始化阶段不并发调用），重复顺序调用在看到 Stopping/Stopped 后直接忽略。
 
 ## 5. 生命周期规则总结
 
@@ -199,7 +215,7 @@ connectors → 业务组件 → actorSystem → discovery → cluster
 | 问题 | 说明 |
 |---|---|
 | Actor 启动早于业务 `OnAfterInit` | `CreateActor` 异步执行 `OnInit`，可能与业务组件 `OnAfterInit` 并发；Actor `OnInit` 不应依赖其后的组件初始化 |
-| 关闭顺序 | 业务组件先于 actorSystem 停止，存在 Actor 使用已释放资源的风险 |
+| 关闭顺序 | 已调整：按 `connectors → actorSystem → 业务组件正序 → discovery → cluster` 停止；connectors、actorSystem 先停，业务组件随后，discovery/cluster 最后，Actor 先退出再释放业务资源 |
 | 组件与服务混用 | `App().Discovery()` / `App().Cluster()` 让运行期服务以组件形式暴露；后续可拆分为 service/provider 层 |
 | 注册完成没有统一信号 | 没有 `Joined()` / 注册事件；业务只能自行观察成员表 |
 | worker 重启的成员同步 | 已修复：worker 启动后先全量注册一次；运行期丢失的 remove 事件仍不会重放（NATS at-most-once） |
@@ -217,8 +233,8 @@ connectors → 业务组件 → actorSystem → discovery → cluster
 | `Init()` | 主协程 | 按注册顺序 | 加载配置、建立连接、发布初始状态 |
 | `OnAfterInit()` | 主协程 | 所有 `Init` 完成之后 | 跨组件装配、启动后台服务 |
 | `OnRunning()` | 主协程 | `running=1` 之后、按注册顺序 | 启动心跳/后台循环；不要阻塞 |
-| `OnBeforeStop()` | 主协程 | 逆序，关闭开始时 | 发停止信号、停止接收新请求 |
-| `OnStop()` | 主协程 | 逆序，最后 | 释放连接/资源 |
+| `OnBeforeStop()` | 主协程 | connectors → actorSystem → custom 正序 → discovery → cluster，关闭开始时 | 发停止信号、停止接收新请求 |
+| `OnStop()` | 主协程 | connectors → actorSystem → custom 正序 → discovery → cluster | 释放连接/资源 |
 
 ### 节点模式
 
