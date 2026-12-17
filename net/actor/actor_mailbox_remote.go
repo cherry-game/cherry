@@ -136,11 +136,7 @@ func (p *remoteMailBox) retValue(rets []reflect.Value) *cproto.Response {
 }
 
 func (p *remoteMailBox) replyResponseCode(m *cfacade.Message, errCode int32) {
-	rsp := &cproto.Response{
-		Code: errCode,
-	}
-
-	p.replyResponse(m, rsp)
+	p.replyResponse(m, &cproto.Response{Code: errCode})
 }
 
 // replyFuncNotFound fails a synchronous request immediately when the target
@@ -148,35 +144,40 @@ func (p *remoteMailBox) replyResponseCode(m *cfacade.Message, errCode int32) {
 // Fire-and-forget messages (no Reply, no ChanResult) only report through
 // OnRemoteInvokeError.
 func (p *remoteMailBox) replyFuncNotFound(m *cfacade.Message) {
-	switch {
-	case m.Reply != "":
-		p.replyResponseCode(m, ccode.RPCRemoteExecuteError)
-	case m.ChanResult != nil:
+	p.replyResponseCode(m, ccode.RPCRemoteExecuteError)
+}
+
+// replyResponse routes a response back to the caller. Cross-node request-reply
+// messages carry a NATS reply subject (Reply != "") and are sent through the
+// cluster; same-node CallWait messages have Reply == "" and a local ChanResult
+// channel. Fire-and-forget messages have neither and are ignored. The message
+// itself is GC-managed and is not touched here.
+func (p *remoteMailBox) replyResponse(m *cfacade.Message, rsp *cproto.Response) {
+	if m.Reply != "" {
+		app := p.thisActor.App()
+		if app == nil || app.Cluster() == nil {
+			clog.Warnf("Cluster is nil, drop reply. [source = %s, target = %s, reqID = %s]",
+				m.Source, m.Target, m.ReqID)
+			return
+		}
+
+		replyData, err := proto.Marshal(rsp)
+		if err != nil {
+			clog.Warnf("Source = %s, Target = %s,  err := %v", m.Source, m.Target, err)
+			return
+		}
+
+		if err = app.Cluster().RequestReply(m.ReqID, m.Reply, replyData); err != nil {
+			clog.Warn(err)
+		}
+		return
+	}
+
+	if m.ChanResult != nil {
 		select {
-		case m.ChanResult <- &cproto.Response{Code: ccode.RPCRemoteExecuteError}:
+		case m.ChanResult <- rsp:
 		default:
 			// The caller already abandoned the call; nothing to deliver.
 		}
-	}
-}
-
-// replyResponse sends the cluster reply via NATS. The message itself is
-// GC-managed and is not touched here.
-func (p *remoteMailBox) replyResponse(m *cfacade.Message, rsp *cproto.Response) {
-	app := p.thisActor.App()
-	replyData, err := proto.Marshal(rsp)
-	if err != nil {
-		clog.Warnf("Source = %s, Target = %s,  err := %v", m.Source, m.Target, err)
-		return
-	}
-
-	if app == nil || app.Cluster() == nil {
-		clog.Warnf("Cluster is nil, drop reply. [source = %s, target = %s, reqID = %s]",
-			m.Source, m.Target, m.ReqID)
-		return
-	}
-
-	if err = app.Cluster().RequestReply(m.ReqID, m.Reply, replyData); err != nil {
-		clog.Warn(err)
 	}
 }

@@ -256,7 +256,7 @@ func (p *Actor) onStop() {
 			p.child.onStop()
 		} else {
 			if parent, found := p.system.GetActor(p.path.ActorID); found {
-				parent.child.Remove(p.path.ChildID)
+				parent.child.remove(p.path.ChildID, p)
 			}
 		}
 
@@ -326,7 +326,7 @@ func (p *Actor) Exit() {
 	}
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
-		clog.Debugf("[Exit] path=%s", p.path)
+		clog.Debugf("Path = %s", p.path)
 	}
 }
 
@@ -362,11 +362,11 @@ func (p *Actor) canReceive() bool {
 	return p.State() != StopState
 }
 
-// PostRemote queues m into the remote mailbox. It returns false when m is nil
-// or the Actor is stopping, so callers (e.g. a synchronous CallWait) can fail
-// fast instead of waiting for the call timeout.
+// PostRemote queues m into the remote mailbox. It returns false when m is nil,
+// its TargetPath is invalid, or the Actor is stopping, so callers (e.g. a
+// synchronous CallWait) can fail fast instead of waiting for the call timeout.
 func (p *Actor) PostRemote(m *cfacade.Message) bool {
-	if m == nil || !p.canReceive() {
+	if m == nil || m.TargetPath() == nil || !p.canReceive() {
 		return false
 	}
 
@@ -374,10 +374,10 @@ func (p *Actor) PostRemote(m *cfacade.Message) bool {
 	return true
 }
 
-// PostLocal queues m into the local mailbox. It returns false when m is nil or
-// the Actor is stopping.
+// PostLocal queues m into the local mailbox. It returns false when m is nil,
+// its TargetPath is invalid, or the Actor is stopping.
 func (p *Actor) PostLocal(m *cfacade.Message) bool {
-	if m == nil || !p.canReceive() {
+	if m == nil || m.TargetPath() == nil || !p.canReceive() {
 		return false
 	}
 

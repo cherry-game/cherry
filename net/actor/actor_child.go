@@ -69,8 +69,23 @@ func (p *actorChild) GetActor(childID string) (*Actor, bool) {
 	return nil, false
 }
 
+// Remove removes and stops the child Actor with the given childID.
+// Removal is instance-safe: if a new child with the same childID was created
+// concurrently, only the matched instance is removed.
 func (p *actorChild) Remove(childID string) {
-	p.childActors.Delete(childID)
+	childActor, found := p.GetActor(childID)
+	if !found || childActor == nil {
+		return
+	}
+
+	p.remove(childID, childActor)
+	childActor.Exit()
+}
+
+// remove removes the exact child instance from the map without touching
+// another actor that may have been created later with the same childID.
+func (p *actorChild) remove(childID string, actor *Actor) {
+	p.childActors.CompareAndDelete(childID, actor)
 }
 
 func (p *actorChild) Each(fn func(cfacade.IActor)) {

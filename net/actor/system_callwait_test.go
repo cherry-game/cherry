@@ -153,6 +153,51 @@ func TestCallWaitEmptyReplyData(t *testing.T) {
 	}
 }
 
+// TestCallWaitSameNodeTimeout verifies the CallWait timer fires and returns
+// ActorCallTimeout when the handler does not reply in time.
+func TestCallWaitSameNodeTimeout(t *testing.T) {
+	system := NewSystem()
+	system.callTimeout = 20 * time.Millisecond
+	system.Start(&callWaitTestApp{})
+	defer system.Stop()
+
+	receiver := &callWaitTestSlowReceiver{}
+	if _, err := system.CreateActor("receiver", receiver); err != nil {
+		t.Fatalf("create receiver: %v", err)
+	}
+
+	for i := 0; i < 5000; i++ {
+		if receiver.State() == WorkerState {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	start := time.Now()
+	code := system.CallWait("callwait_test.driver", "callwait_test.receiver", "slow", nil, nil)
+	if code != ccode.ActorCallTimeout {
+		t.Fatalf("code = %d, want %d", code, ccode.ActorCallTimeout)
+	}
+
+	elapsed := time.Since(start)
+	if elapsed < system.callTimeout || elapsed >= time.Second {
+		t.Fatalf("CallWait timeout took %v, want around %v", elapsed, system.callTimeout)
+	}
+}
+
+type callWaitTestSlowReceiver struct {
+	Base
+}
+
+func (p *callWaitTestSlowReceiver) OnInit() {
+	p.Remote().Register("slow", p.slow)
+}
+
+func (p *callWaitTestSlowReceiver) slow() int32 {
+	time.Sleep(100 * time.Millisecond)
+	return ccode.OK
+}
+
 type callWaitTestApp struct {
 	cfacade.IApplication
 	serializer cfacade.ISerializer
