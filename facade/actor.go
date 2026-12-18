@@ -17,9 +17,9 @@ type (
 	// via the actor_component. Business code accesses it through IApplication.ActorSystem().
 	IActorSystem interface {
 		GetIActor(id string) (IActor, bool)                             // lookup an Actor by ID; nil, false if not found
-		CreateActor(id string, handler IActorHandler) (IActor, error)   // create and start a new Actor
-		PostRemote(m *Message) bool                                     // fire-and-forget to a remote Actor; returns false if delivery rejected
-		PostLocal(m *Message) bool                                      // fire-and-forget to a local Actor; returns false if Actor not found
+		CreateActor(id string, handler IActorHandler) (IActor, int32)   // create and start a new Actor; returns cherryCode status code
+		PostRemote(m *Message) int32                                    // fire-and-forget to a remote Actor; returns cherryCode status code
+		PostLocal(m *Message) int32                                     // fire-and-forget to a local Actor; returns cherryCode status code
 		PostEvent(data IEventData)                                      // broadcast an event to all subscribers matching data.Name()
 		Call(source, target, funcName string, arg any) int32            // async RPC to target actor, returns cherryCode status code
 		CallWait(source, target, funcName string, arg, reply any) int32 // sync RPC to target actor with reply, returns cherryCode status code
@@ -39,8 +39,8 @@ type (
 		Call(targetPath, funcName string, arg any) int32            // async RPC to another Actor, returns cherryCode status code
 		CallWait(targetPath, funcName string, arg, reply any) int32 // sync RPC with reply, returns cherryCode status code
 		CallType(nodeType, actorID, funcName string, arg any) int32 // call a random Actor of the given node type, returns cherryCode status code
-		PostRemote(m *Message) bool                                 // fire-and-forget to a remote Actor; returns false if delivery rejected
-		PostLocal(m *Message) bool                                  // fire-and-forget to a local Actor; returns false if delivery rejected
+		PostRemote(m *Message) int32                                // fire-and-forget to a remote Actor; returns cherryCode status code
+		PostLocal(m *Message) int32                                 // fire-and-forget to a local Actor; returns cherryCode status code
 		LastAt() int64                                              // last activity timestamp in ms, updated on each message
 		Exit()                                                      // stop this Actor; cannot be restarted
 	}
@@ -50,15 +50,16 @@ type (
 	// implementations that only log; business Actors override any of them to
 	// customize handling.
 	//
-	// Failures are cherryError typed values or a sentinel:
-	//   *ActorInvokeFuncNotFoundError — no handler/event registered (FuncName)
-	//   *ActorInvokePanicError        — the handler panicked (Value)
-	//   *ActorInvokeEncodeArgsError   — message args could not be decoded (FuncName, Err)
-	//   ActorInvokeAppNil sentinel    — the owning Application is nil (no details)
-	// Use errors.As for the typed errors and errors.Is for the sentinel.
+	// Failures are cherryError typed values or constant errors:
+	//   ActorInvokeFuncNotFound      — no handler/event registered (use errors.Is)
+	//   *ActorInvokePanicError       — the handler panicked (Value)
+	//   *ActorInvokeEncodeArgsError  — message args could not be decoded (FuncName, Err)
+	//   *ActorInvokeAppNilError      — the owning Application is nil (ActorID, FuncName)
+	// Use errors.As for typed errors and errors.Is for constant errors.
 	//
-	//   var notFound *cherryError.ActorInvokeFuncNotFoundError
-	//   if errors.As(err, &notFound) { use notFound.FuncName }
+	//   if errors.Is(err, cherryError.ActorInvokeFuncNotFound) { ... }
+	//   var encodeErr *cherryError.ActorInvokeEncodeArgsError
+	//   if errors.As(err, &encodeErr) { use encodeErr.FuncName }
 	IActorInvokeError interface {
 		OnLocalInvokeError(m *Message, err error)      // called when a local handler is missing or panics
 		OnRemoteInvokeError(m *Message, err error)     // called when a remote handler is missing or panics
@@ -89,11 +90,11 @@ type (
 	// be passed by message instead of by pointer. Only the parent may create
 	// its children; a child may not create children of its own.
 	IActorChild interface {
-		Create(id string, handler IActorHandler) (IActor, error) // create a child Actor on the parent's goroutine
+		Create(id string, handler IActorHandler) (IActor, int32) // create a child Actor on the parent's goroutine; returns cherryCode status code
 		Get(id string) (IActor, bool)                            // get a child by ID; nil, false if not found
 		Remove(id string)                                        // remove and stop a child Actor
 		Each(fn func(i IActor))                                  // iterate all children (the callback must not mutate the child set)
-		Call(childID, funcName string, arg any)                  // call a handler on a child Actor, returns cherryCode status code
+		Call(childID, funcName string, arg any) int32            // call a handler on a child Actor, returns cherryCode status code
 		CallWait(childID, funcName string, arg, reply any) int32 // call a handler on a child and wait for reply, returns cherryCode status code
 	}
 )

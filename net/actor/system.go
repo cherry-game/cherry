@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -94,8 +95,8 @@ func (p *System) Name() string {
 // OnAfterInit implements cfacade.IComponent: create the actors added before startup.
 func (p *System) OnAfterInit() {
 	for _, actor := range p.actorHandlers {
-		if _, err := p.CreateActor(actor.AliasID(), actor); err != nil {
-			clog.Errorf("Create actor fail. actorID = %s, err = %v", actor.AliasID(), err)
+		if _, errCode := p.CreateActor(actor.AliasID(), actor); ccode.IsFail(errCode) {
+			clog.Errorf("Create actor fail. actorID = %s, errCode = %d", actor.AliasID(), errCode)
 		}
 	}
 }
@@ -191,57 +192,57 @@ func (p *System) removeActor(actorID string) {
 }
 
 // CreateActor creates a new Actor
-func (p *System) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.IActor, error) {
+func (p *System) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.IActor, int32) {
 	if strings.TrimSpace(id) == "" {
-		return nil, cerror.ActorIDIsNil
+		return nil, ccode.ActorIDIsNil
 	}
 
-	thisActor, created, err := p.reserveActor(id, handler)
-	if err != nil {
-		return nil, err
+	thisActor, created, errCode := p.reserveActor(id, handler)
+	if ccode.IsFail(errCode) {
+		return nil, errCode
 	}
 
 	if created {
 		go thisActor.run() // new actor is running!
 	}
 
-	return thisActor, nil
+	return thisActor, ccode.OK
 }
 
 // reserveActor serializes CreateActor with Stop. Holding lifecycleMu while
 // checking stopped and calling newActor (which performs wg.Add) guarantees
 // that Stop cannot start wg.Wait until this actor is accounted for, and that
 // no actor is registered once stopped is set.
-func (p *System) reserveActor(id string, handler cfacade.IActorHandler) (*Actor, bool, error) {
+func (p *System) reserveActor(id string, handler cfacade.IActorHandler) (*Actor, bool, int32) {
 	p.lifecycleMu.Lock()
 	defer p.lifecycleMu.Unlock()
 
 	if p.stopped {
-		return nil, false, cerror.ActorSystemStopped
+		return nil, false, ccode.ActorSystemStopped
 	}
 
 	if actor, found := p.GetActor(id); found {
-		return actor, false, nil
+		return actor, false, ccode.OK
 	}
 
-	thisActor, err := newActor(id, "", handler, p)
-	if err != nil {
-		return nil, false, err
+	thisActor, errCode := newActor(id, "", handler, p)
+	if ccode.IsFail(errCode) {
+		return nil, false, errCode
 	}
 
 	p.actorMap.Store(id, thisActor) // add to map
-	return thisActor, true, nil
+	return thisActor, true, ccode.OK
 }
 
 // resolveCallTarget validates the common call arguments and resolves the
 // target path. Callers log the returned error with their own context.
-func (p *System) resolveCallTarget(target, funcName string) (*cfacade.ActorPath, error) {
+func (p *System) resolveCallTarget(source, target, funcName string) (*cfacade.ActorPath, error) {
 	if target == "" {
-		return nil, cerror.ActorCallTargetIsNil
+		return nil, cerror.NewActorCallTargetIsNilError(source, target)
 	}
 
 	if len(funcName) < 1 {
-		return nil, cerror.ActorCallFuncNameEmpty
+		return nil, cerror.NewActorCallFuncNameEmptyError(source, target, funcName)
 	}
 
 	return cfacade.ToActorPath(target)
@@ -249,7 +250,7 @@ func (p *System) resolveCallTarget(target, funcName string) (*cfacade.ActorPath,
 
 // Call sends a remote message (no reply)
 func (p *System) Call(source, target, funcName string, arg any) int32 {
-	targetPath, err := p.resolveCallTarget(target, funcName)
+	targetPath, err := p.resolveCallTarget(source, target, funcName)
 	if err != nil {
 		clog.Warnf("Invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
@@ -278,7 +279,7 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 		}
 
 		// PublishRemote serializes and publishes remoteMsg.
-		err := cluster.PublishRemote(targetPath.NodeID, remoteMsg)
+		err = cluster.PublishRemote(targetPath.NodeID, remoteMsg)
 		if err != nil {
 			clog.Warnf("Publish remote fail. [source = %s, target = %s, funcName = %s, err = %v]",
 				source,
@@ -295,9 +296,9 @@ func (p *System) Call(source, target, funcName string, arg any) int32 {
 		remoteMsg.FuncName = funcName
 		remoteMsg.Args = arg
 
-		if !p.PostRemote(remoteMsg) {
-			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
-			return ccode.ActorInvokeRemoteError
+		if errCode := p.PostRemote(remoteMsg); ccode.IsFail(errCode) {
+			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s, errCode = %d]", source, target, funcName, errCode)
+			return errCode
 		}
 	}
 
@@ -317,7 +318,7 @@ func (p *System) CallWait(source, target, funcName string, arg, reply any) int32
 		return ccode.ActorConvertPathError
 	}
 
-	targetPath, err := p.resolveCallTarget(target, funcName)
+	targetPath, err := p.resolveCallTarget(source, target, funcName)
 	if err != nil {
 		clog.Warnf("Invalid arguments. [source = %s, target = %s, funcName = %s, err = %v]",
 			source,
@@ -364,9 +365,20 @@ func (p *System) callWaitCrossNode(nodeID, source, target, funcName string, arg,
 	}
 
 	// RequestRemote serializes remoteMsg and waits for the reply.
-	rspData, rspCode := cluster.RequestRemote(nodeID, remoteMsg, p.callTimeout)
-	if ccode.IsFail(rspCode) {
-		return rspCode
+	rspData, err := cluster.RequestRemote(nodeID, remoteMsg, p.callTimeout)
+	if err != nil {
+		clog.Warnf("Request remote fail. [nodeID = %s, source = %s, target = %s, funcName = %s, err = %v]",
+			nodeID,
+			source,
+			target,
+			funcName,
+			err,
+		)
+		var codeErr *cerror.CodeError
+		if errors.As(err, &codeErr) {
+			return codeErr.Code
+		}
+		return ccode.RPCRemoteExecuteError
 	}
 
 	// Empty data is valid: the handler may return only a status code. Skipping
@@ -415,13 +427,13 @@ func (p *System) callWaitSameNode(sourcePath, targetPath *cfacade.ActorPath, sou
 			return ccode.ActorChildIDNotFound
 		}
 
-		if !childActor.PostRemote(message) {
-			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
-			return ccode.ActorInvokeRemoteError
+		if errCode := childActor.PostRemote(message); ccode.IsFail(errCode) {
+			clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s, errCode = %d]", source, target, funcName, errCode)
+			return errCode
 		}
-	} else if !p.PostRemote(message) {
-		clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s]", source, target, funcName)
-		return ccode.ActorInvokeRemoteError
+	} else if errCode := p.PostRemote(message); ccode.IsFail(errCode) {
+		clog.Warnf("Post remote fail. [source = %s, target = %s, funcName = %s, errCode = %d]", source, target, funcName, errCode)
+		return errCode
 	}
 
 	timer := time.NewTimer(p.callTimeout)
@@ -536,12 +548,12 @@ func (p *System) CallType(nodeType, actorID, funcName string, arg any) int32 {
 }
 
 // PostRemote delivers message to the remote mailbox.
-func (p *System) PostRemote(m *cfacade.Message) bool {
+func (p *System) PostRemote(m *cfacade.Message) int32 {
 	return p.post(m, true)
 }
 
 // PostLocal delivers message to the local mailbox.
-func (p *System) PostLocal(m *cfacade.Message) bool {
+func (p *System) PostLocal(m *cfacade.Message) int32 {
 	return p.post(m, false)
 }
 
@@ -549,27 +561,27 @@ func (p *System) PostLocal(m *cfacade.Message) bool {
 // Actor.PostLocal/PostRemote: InitState and WorkerState are accepted (messages
 // wait until OnInit returns), StopState is rejected. remote selects the remote
 // mailbox instead of the local one. A rejected message is dropped and left to
-// the GC.
-func (p *System) post(m *cfacade.Message, isRemote bool) bool {
+// the GC. Returns a cherryCode status code.
+func (p *System) post(m *cfacade.Message, isRemote bool) int32 {
 	if m == nil {
 		clog.Error("Message is nil.")
-		return false
+		return ccode.ActorMessageIsNil
 	}
 
 	targetPath := m.TargetPath()
 	if targetPath == nil {
 		clog.Warnf("[%s] invalid target path. [source = %s, target = %s -> %s]", GetMailboxName(isRemote), m.Source, m.Target, m.FuncName)
-		return false
+		return ccode.ActorPathIsNil
 	}
 
 	targetActor, found := p.GetActor(targetPath.ActorID)
 	if !found {
 		clog.Warnf("[%s] actor not found. [source = %s, target = %s -> %s]", GetMailboxName(isRemote), m.Source, m.Target, m.FuncName)
-		return false
+		return ccode.ActorNotFound
 	}
 
 	if !targetActor.canReceive() {
-		return false
+		return ccode.ActorStopped
 	}
 
 	if isRemote {

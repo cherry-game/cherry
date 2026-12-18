@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	cactor "github.com/cherry-game/cherry/net/actor"
@@ -57,8 +58,8 @@ func (p *Actor) Load() {
 	}
 
 	// Create agent actor
-	if _, err := p.app.ActorSystem().CreateActor(p.agentActorID, p); err != nil {
-		clog.Panicf("Create agent actor fail. err = %+v", err)
+	if _, errCode := p.app.ActorSystem().CreateActor(p.agentActorID, p); ccode.IsFail(errCode) {
+		clog.Panicf("Create agent actor fail. errCode = %d", errCode)
 	}
 
 	for _, connector := range p.connectors {

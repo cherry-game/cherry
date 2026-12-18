@@ -2,6 +2,7 @@ package pomeloMessage
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	cerr "github.com/cherry-game/cherry/error"
@@ -81,7 +82,7 @@ func TestDecodeInvalidInputsReturnError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := Decode(tt.data, codec)
-			if err != tt.wantErr {
+			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Decode() error = %v, want %v", err, tt.wantErr)
 			}
 		})

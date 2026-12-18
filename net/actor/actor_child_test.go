@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	"sync"
 	"testing"
 	"time"
@@ -68,16 +69,16 @@ func TestRemoveStopsChildAndSystemStopReturns(t *testing.T) {
 	}
 	defer stopSystem()
 
-	parentIA, err := s.CreateActor("parent_remove", &childParentTestHandler{})
-	if err != nil {
-		t.Fatalf("create parent: %v", err)
+	parentIA, errCode := s.CreateActor("parent_remove", &childParentTestHandler{})
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create parent: errCode = %d", errCode)
 	}
 	parent := parentIA.(*Actor)
 
 	childHandler := newChildRemoveTestHandler()
-	childIA, err := parent.Child().Create("child", childHandler)
-	if err != nil {
-		t.Fatalf("create child: %v", err)
+	childIA, errCode := parent.Child().Create("child", childHandler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create child: errCode = %d", errCode)
 	}
 	child := childIA.(*Actor)
 
@@ -119,16 +120,16 @@ func TestRemoveIsInstanceSafe(t *testing.T) {
 		}
 	}()
 
-	parentIA, err := s.CreateActor("parent_instance", &childParentTestHandler{})
-	if err != nil {
-		t.Fatalf("create parent: %v", err)
+	parentIA, errCode := s.CreateActor("parent_instance", &childParentTestHandler{})
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create parent: errCode = %d", errCode)
 	}
 	parent := parentIA.(*Actor)
 
 	oldHandler := newChildRemoveTestHandler()
-	oldIA, err := parent.Child().Create("child", oldHandler)
-	if err != nil {
-		t.Fatalf("create old child: %v", err)
+	oldIA, errCode := parent.Child().Create("child", oldHandler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create old child: errCode = %d", errCode)
 	}
 	oldActor := oldIA.(*Actor)
 
@@ -143,9 +144,9 @@ func TestRemoveIsInstanceSafe(t *testing.T) {
 	}
 
 	newHandler := newChildRemoveTestHandler()
-	newIA, err := parent.Child().Create("child", newHandler)
-	if err != nil {
-		t.Fatalf("create new child: %v", err)
+	newIA, errCode := parent.Child().Create("child", newHandler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create new child: errCode = %d", errCode)
 	}
 	newActor := newIA.(*Actor)
 	if newActor == oldActor {

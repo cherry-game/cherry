@@ -30,7 +30,7 @@ func (p *remoteMailBox) invoke(m *cfacade.Message) {
 		p.warnExecutionTimeout(m)
 
 		if rev := recover(); rev != nil {
-			p.thisActor.handler.OnRemoteInvokeError(m, invokePanicError(rev))
+			p.thisActor.handler.OnRemoteInvokeError(m, cerror.NewActorInvokePanicError(rev))
 		}
 	}()
 
@@ -39,7 +39,7 @@ func (p *remoteMailBox) invoke(m *cfacade.Message) {
 		// Reply first so a synchronous caller fails fast instead of waiting for
 		// the call timeout; the error callback below may do arbitrary work.
 		p.replyFuncNotFound(m)
-		p.thisActor.handler.OnRemoteInvokeError(m, &cerror.ActorInvokeFuncNotFoundError{FuncName: m.FuncName})
+		p.thisActor.handler.OnRemoteInvokeError(m, cerror.ActorInvokeFuncNotFound)
 		return
 	}
 
@@ -51,7 +51,7 @@ func (p *remoteMailBox) invoke(m *cfacade.Message) {
 // call decodes remote args, invokes the handler and sends the reply when needed.
 func (p *remoteMailBox) call(fi *creflect.FuncInfo, m *cfacade.Message) (err error) {
 	if p.thisActor.App() == nil {
-		return cerror.ActorInvokeAppNil
+		return cerror.NewActorInvokeAppNilError(p.thisActor.ActorID(), m.FuncName)
 	}
 
 	// Cross-node Args arrive as []byte; same-node messages already hold a Go object.
@@ -76,7 +76,7 @@ func (p *remoteMailBox) call(fi *creflect.FuncInfo, m *cfacade.Message) (err err
 			p.replyResponse(m, p.retValue(rets))
 		}, func(errString string) {
 			p.replyResponseCode(m, ccode.RPCRemoteExecuteError)
-			err = invokePanicError(errString)
+			err = cerror.NewActorInvokePanicError(errString)
 		})
 		return err
 	}
@@ -93,7 +93,7 @@ func (p *remoteMailBox) call(fi *creflect.FuncInfo, m *cfacade.Message) (err err
 			m.ChanResult <- nil
 		}
 
-		err = invokePanicError(errString)
+		err = cerror.NewActorInvokePanicError(errString)
 	})
 
 	return err

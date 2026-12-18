@@ -1,6 +1,7 @@
 package cherry
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	"sync"
 	"testing"
 	"time"
@@ -60,8 +61,8 @@ func (p *testClusterComponent) PublishRemote(string, *cfacade.Message) error {
 	return nil
 }
 func (p *testClusterComponent) PublishRemoteType(string, *cfacade.Message) error { return nil }
-func (p *testClusterComponent) RequestRemote(string, *cfacade.Message, ...time.Duration) ([]byte, int32) {
-	return nil, 0
+func (p *testClusterComponent) RequestRemote(string, *cfacade.Message, ...time.Duration) ([]byte, error) {
+	return nil, nil
 }
 func (p *testClusterComponent) RequestSync(string, []byte, ...time.Duration) ([]byte, error) {
 	return nil, nil
@@ -487,19 +488,19 @@ func TestStartup_CustomInitCreateActorStartsWithTimeWheel(t *testing.T) {
 	actorStopped := make(chan struct{})
 
 	var mu sync.Mutex
-	var createErr error
+	var createErrCode int32
 	var createdActor *cactor.Actor
 
 	custom := &earlyActorComponent{
 		name:      "early_actor_creator",
 		runningCh: runningCh,
 		createFn: func(app cfacade.IApplication) {
-			ia, err := app.ActorSystem().CreateActor("early_timer_actor", &earlyTimerActor{
+			ia, errCode := app.ActorSystem().CreateActor("early_timer_actor", &earlyTimerActor{
 				timerFired: timerFired,
 				stopped:    actorStopped,
 			})
 			mu.Lock()
-			createErr = err
+			createErrCode = errCode
 			if actor, ok := ia.(*cactor.Actor); ok {
 				createdActor = actor
 			}
@@ -529,12 +530,12 @@ func TestStartup_CustomInitCreateActorStartsWithTimeWheel(t *testing.T) {
 	}
 
 	mu.Lock()
-	err := createErr
+	errCode := createErrCode
 	actor := createdActor
 	mu.Unlock()
 
-	if err != nil {
-		t.Fatalf("CreateActor in custom Init failed: %v", err)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("CreateActor in custom Init failed: errCode = %d", errCode)
 	}
 	if actor == nil {
 		t.Fatal("CreateActor in custom Init returned no *Actor")

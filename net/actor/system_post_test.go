@@ -29,8 +29,8 @@ func TestPostLocalUnknownActor(t *testing.T) {
 	m.Target = "callwait_test.missing"
 	m.FuncName = "ping"
 
-	if s.PostLocal(m) {
-		t.Fatal("PostLocal to a missing actor should return false")
+	if code := s.PostLocal(m); code != ccode.ActorNotFound {
+		t.Fatalf("PostLocal code = %d, want %d", code, ccode.ActorNotFound)
 	}
 }
 
@@ -43,8 +43,8 @@ func TestPostRemoteUnknownActor(t *testing.T) {
 	m.Target = "callwait_test.missing"
 	m.FuncName = "ping"
 
-	if s.PostRemote(m) {
-		t.Fatal("PostRemote to a missing actor should return false")
+	if code := s.PostRemote(m); code != ccode.ActorNotFound {
+		t.Fatalf("PostRemote code = %d, want %d", code, ccode.ActorNotFound)
 	}
 }
 
@@ -114,9 +114,9 @@ func TestPostToInitStateActorQueuedAndProcessed(t *testing.T) {
 		s.Stop()
 	}()
 
-	ia, err := s.CreateActor("init_post_test", handler)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
+	ia, errCode := s.CreateActor("init_post_test", handler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	<-handler.started // OnInit is blocked, so the actor is still InitState.
@@ -130,16 +130,16 @@ func TestPostToInitStateActorQueuedAndProcessed(t *testing.T) {
 	localMsg.FuncName = "local_ping"
 	localMsg.Args = []byte(`""`)
 	localMsg.Session = &cproto.Session{}
-	if !s.PostLocal(localMsg) {
-		t.Fatal("PostLocal to an InitState actor should return true")
+	if code := s.PostLocal(localMsg); ccode.IsFail(code) {
+		t.Fatalf("PostLocal to an InitState actor code = %d, want OK", code)
 	}
 
 	remoteMsg := cfacade.GetMessage()
 	remoteMsg.Source = "callwait_test.driver"
 	remoteMsg.Target = "callwait_test.init_post_test"
 	remoteMsg.FuncName = "remote_ping"
-	if !s.PostRemote(remoteMsg) {
-		t.Fatal("PostRemote to an InitState actor should return true")
+	if code := s.PostRemote(remoteMsg); ccode.IsFail(code) {
+		t.Fatalf("PostRemote to an InitState actor code = %d, want OK", code)
 	}
 
 	select {
@@ -172,9 +172,9 @@ func TestCallAndCallWaitToInitStateActor(t *testing.T) {
 		s.Stop()
 	}()
 
-	ia, err := s.CreateActor("init_call_test", handler)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
+	ia, errCode := s.CreateActor("init_call_test", handler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 	actor := ia.(*Actor)
 
@@ -232,9 +232,9 @@ func TestPostToStopStateActorRejected(t *testing.T) {
 		s.Stop()
 	}()
 
-	ia, err := s.CreateActor("stop_post_test", handler)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
+	ia, errCode := s.CreateActor("stop_post_test", handler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 	actor := ia.(*Actor)
 
@@ -245,21 +245,21 @@ func TestPostToStopStateActorRejected(t *testing.T) {
 	localMsg.Source = "callwait_test.driver"
 	localMsg.Target = "callwait_test.stop_post_test"
 	localMsg.FuncName = "local_ping"
-	if s.PostLocal(localMsg) {
-		t.Fatal("PostLocal to a StopState actor should return false")
+	if code := s.PostLocal(localMsg); code != ccode.ActorStopped {
+		t.Fatalf("PostLocal code = %d, want %d", code, ccode.ActorStopped)
 	}
 
 	remoteMsg := cfacade.GetMessage()
 	remoteMsg.Source = "callwait_test.driver"
 	remoteMsg.Target = "callwait_test.stop_post_test"
 	remoteMsg.FuncName = "remote_ping"
-	if s.PostRemote(remoteMsg) {
-		t.Fatal("PostRemote to a StopState actor should return false")
+	if code := s.PostRemote(remoteMsg); code != ccode.ActorStopped {
+		t.Fatalf("PostRemote code = %d, want %d", code, ccode.ActorStopped)
 	}
 
 	start := time.Now()
-	if code := s.CallWait("callwait_test.driver", "callwait_test.stop_post_test", "callwait_ping", nil, nil); code != ccode.ActorInvokeRemoteError {
-		t.Fatalf("CallWait code = %d, want %d", code, ccode.ActorInvokeRemoteError)
+	if code := s.CallWait("callwait_test.driver", "callwait_test.stop_post_test", "callwait_ping", nil, nil); code != ccode.ActorStopped {
+		t.Fatalf("CallWait code = %d, want %d", code, ccode.ActorStopped)
 	}
 	if elapsed := time.Since(start); elapsed >= s.callTimeout {
 		t.Fatalf("CallWait to a StopState actor should fail fast, took %v", elapsed)
@@ -271,7 +271,7 @@ func TestCallWaitUnknownActor(t *testing.T) {
 	defer s.Stop()
 
 	code := s.CallWait("callwait_test.driver", "callwait_test.missing", "ping", nil, nil)
-	if code != ccode.ActorInvokeRemoteError {
-		t.Fatalf("CallWait code = %d, want %d", code, ccode.ActorInvokeRemoteError)
+	if code != ccode.ActorNotFound {
+		t.Fatalf("CallWait code = %d, want %d", code, ccode.ActorNotFound)
 	}
 }

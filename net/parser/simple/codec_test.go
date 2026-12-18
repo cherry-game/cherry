@@ -3,6 +3,7 @@ package simple
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -49,7 +50,7 @@ func TestReadMessageShortPayload(t *testing.T) {
 	if !isBreak {
 		t.Fatal("expected isBreak to be true on short payload")
 	}
-	if err != cerr.PacketMsgSmallerThanExpected {
+	if !errors.Is(err, cerr.PacketMsgSmallerThanExpected) {
 		t.Fatalf("expected PacketMsgSmallerThanExpected, got %v", err)
 	}
 	if msg.MID != 0 || msg.Len != 0 || msg.Data != nil {
@@ -75,7 +76,7 @@ func TestParseHeaderDefaultMaxDataLength(t *testing.T) {
 	if _, err := codec.parseHeader(encodeSimpleHeader(1, 4096, codec.endian)); err != nil {
 		t.Fatalf("Len=4096 should pass default limit, got %v", err)
 	}
-	if _, err := codec.parseHeader(encodeSimpleHeader(1, 4097, codec.endian)); err != cerr.PacketSizeExceed {
+	if _, err := codec.parseHeader(encodeSimpleHeader(1, 4097, codec.endian)); !errors.Is(err, cerr.PacketSizeExceed) {
 		t.Fatalf("Len=4097 should exceed default limit, got %v", err)
 	}
 }
@@ -90,7 +91,7 @@ func TestSetMaxDataLength(t *testing.T) {
 	if _, err := codec.parseHeader(encodeSimpleHeader(1, 8192, codec.endian)); err != nil {
 		t.Fatalf("Len=8192 should pass with limit 8192, got %v", err)
 	}
-	if _, err := codec.parseHeader(encodeSimpleHeader(1, 8193, codec.endian)); err != cerr.PacketSizeExceed {
+	if _, err := codec.parseHeader(encodeSimpleHeader(1, 8193, codec.endian)); !errors.Is(err, cerr.PacketSizeExceed) {
 		t.Fatalf("Len=8193 should exceed limit 8192, got %v", err)
 	}
 
@@ -112,7 +113,7 @@ func TestSetMaxDataLength(t *testing.T) {
 	if _, err := actor.codec.parseHeader(encodeSimpleHeader(1, 8192, actor.codec.endian)); err != nil {
 		t.Fatalf("Len=8192 should pass actor limit, got %v", err)
 	}
-	if _, err := actor.codec.parseHeader(encodeSimpleHeader(1, 8193, actor.codec.endian)); err != cerr.PacketSizeExceed {
+	if _, err := actor.codec.parseHeader(encodeSimpleHeader(1, 8193, actor.codec.endian)); !errors.Is(err, cerr.PacketSizeExceed) {
 		t.Fatalf("Len=8193 should exceed actor limit, got %v", err)
 	}
 	actor.SetMaxDataLength(0)

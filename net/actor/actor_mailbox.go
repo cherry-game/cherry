@@ -89,12 +89,6 @@ func (p *mailbox) warnExecutionTimeout(m *cfacade.Message) {
 	}
 }
 
-// invokePanicError wraps a recovered panic so callers can inspect it with
-// errors.As(*ActorInvokePanicError).
-func invokePanicError(rev any) error {
-	return &cerror.ActorInvokePanicError{Value: rev}
-}
-
 func (p *mailbox) Pop() *cfacade.Message {
 	v := p.queue.Pop()
 	if v == nil {
@@ -124,34 +118,25 @@ func (p *mailbox) onStop() {
 // All failures return *ActorInvokeEncodeArgsError.
 func (p *mailbox) encodeArgs(fi *creflect.FuncInfo, index int, m *cfacade.Message) error {
 	if index >= len(fi.InArgs) {
-		return &cerror.ActorInvokeEncodeArgsError{
-			FuncName: m.FuncName,
-			Err: cerror.Errorf("Index out of bounds. [index = %d, len = %d]",
-				index,
-				len(fi.InArgs),
-			),
-		}
+		return cerror.NewActorInvokeEncodeArgsError(m.FuncName, cerror.Errorf("Index out of bounds. [index = %d, len = %d]",
+			index,
+			len(fi.InArgs),
+		))
 	}
 
 	argBytes, ok := m.Args.([]byte)
 	if !ok {
-		return &cerror.ActorInvokeEncodeArgsError{
-			FuncName: m.FuncName,
-			Err: cerror.Errorf("Args is not []byte. [source = %s, target = %s -> %s, funcType = %v]",
-				m.Source,
-				m.Target,
-				m.FuncName,
-				fi.InArgs,
-			),
-		}
+		return cerror.NewActorInvokeEncodeArgsError(m.FuncName, cerror.Errorf("Args is not []byte. [source = %s, target = %s -> %s, funcType = %v]",
+			m.Source,
+			m.Target,
+			m.FuncName,
+			fi.InArgs,
+		))
 	}
 
 	argValue := reflect.New(fi.InArgs[index].Elem()).Interface()
 	if err := p.thisActor.App().Serializer().Unmarshal(argBytes, argValue); err != nil {
-		return &cerror.ActorInvokeEncodeArgsError{
-			FuncName: m.FuncName,
-			Err:      err,
-		}
+		return cerror.NewActorInvokeEncodeArgsError(m.FuncName, err)
 	}
 
 	m.Args = argValue

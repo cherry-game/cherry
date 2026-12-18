@@ -65,8 +65,11 @@ type (
 	// avoiding serialization overhead. "Remote" operations serialize the message
 	// and route it through the cluster transport (NATS or similar).
 	//
+	// ICluster is the infrastructure/NATS wrapper: every method returns error.
+	// Actor interface methods map these errors to cherryCode status codes.
+	//
 	// Publish methods are fire-and-forget. RequestRemote sends a message and
-	// waits for a response, returning the raw payload and an error code.
+	// waits for a response, returning the raw payload and an error.
 	ICluster interface {
 		Mode() string // cluster transport mode (e.g. "nats")
 
@@ -84,8 +87,8 @@ type (
 
 		// RequestRemote sends a message to a remote actor and blocks until a response
 		// is received or the optional timeout expires. Returns the response payload
-		// and an error code. If no timeout is specified, a default is used.
-		RequestRemote(nodeID string, msg *Message, timeout ...time.Duration) ([]byte, int32)
+		// and error. If no timeout is specified, a default is used.
+		RequestRemote(nodeID string, msg *Message, timeout ...time.Duration) ([]byte, error)
 
 		// RequestSync sends a request to a raw subject and blocks until a
 		// response is received or the optional timeout expires. A fresh reqID is

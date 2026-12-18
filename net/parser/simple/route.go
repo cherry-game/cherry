@@ -46,7 +46,14 @@ func DefaultDataRoute(agent *Agent, msg *Message, route *NodeRoute) {
 	}
 
 	targetPath := cfacade.NewPath(member.GetNodeID(), route.ActorID)
-	ClusterLocalDataRoute(agent, session, msg, route, member.GetNodeID(), targetPath)
+	if err := ClusterLocalDataRoute(agent, session, msg, route, member.GetNodeID(), targetPath); err != nil {
+		clog.Warnf("[sid = %s,uid = %d,route = %+v] Cluster local data error. err = %v",
+			agent.SID(),
+			agent.UID(),
+			route,
+			err,
+		)
+	}
 }
 
 // LocalDataRoute posts a message to a local actor on this node.

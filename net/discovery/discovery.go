@@ -79,12 +79,12 @@ func GetDiscovery(mode string) (cfacade.IDiscoveryComponent, error) {
 func GetMode() (string, error) {
 	config := cprofile.GetConfig("cluster").GetConfig("discovery")
 	if config.LastError() != nil {
-		return "", cerror.Error("`cluster` property not found in profile file.")
+		return "", cerror.Errorf("`%s` property not found in profile file.", "cluster.discovery")
 	}
 
 	mode := config.GetString("mode")
 	if mode == "" {
-		return "", cerror.Error("`discovery->mode` property not found in profile file.")
+		return "", cerror.Errorf("`%s` property not found in profile file.", "cluster.discovery.mode")
 	}
 
 	return mode, nil

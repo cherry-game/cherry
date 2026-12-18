@@ -63,7 +63,7 @@ func (n *Node) String() string {
 func GetNodeWithConfig(config *Config, nodeID string) (cfacade.INode, error) {
 	nodeConfig := config.GetConfig("node")
 	if nodeConfig.LastError() != nil {
-		return nil, cerr.Error("\"nodes\" property not found in profile file")
+		return nil, cerr.Errorf("`%s` property not found in profile file. [nodeID = %s]", "node", nodeID)
 	}
 
 	for _, nodeType := range nodeConfig.Keys() {

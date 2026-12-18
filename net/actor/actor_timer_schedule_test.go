@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	"testing"
 	"time"
 
@@ -39,8 +40,8 @@ func TestAddScheduleFires(t *testing.T) {
 		nilHandle: make(chan struct{}),
 	}
 
-	if _, err := s.CreateActor("schedule_test", h); err != nil {
-		t.Fatalf("create actor: %v", err)
+	if _, errCode := s.CreateActor("schedule_test", h); ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	select {

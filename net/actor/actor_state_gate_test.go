@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	"testing"
 	"time"
 
@@ -39,9 +40,9 @@ func TestPostBeforeInitIsQueued(t *testing.T) {
 		got:     make(chan struct{}),
 	}
 
-	ia, err := system.CreateActor("gate_test", handler)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
+	ia, errCode := system.CreateActor("gate_test", handler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	<-handler.started

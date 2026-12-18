@@ -32,11 +32,11 @@ func TestCallWaitLocalSameNodeNoRace(t *testing.T) {
 	receiver := &callWaitTestReceiver{}
 	sender := &callWaitTestSender{iters: iters, done: make(chan struct{})}
 
-	if _, err := system.CreateActor("receiver", receiver); err != nil {
-		t.Fatalf("create receiver: %v", err)
+	if _, errCode := system.CreateActor("receiver", receiver); ccode.IsFail(errCode) {
+		t.Fatalf("create receiver: errCode = %d", errCode)
 	}
-	if _, err := system.CreateActor("sender", sender); err != nil {
-		t.Fatalf("create sender: %v", err)
+	if _, errCode := system.CreateActor("sender", sender); ccode.IsFail(errCode) {
+		t.Fatalf("create sender: errCode = %d", errCode)
 	}
 
 	waitWorker := func(name string, state func() State) {
@@ -82,8 +82,8 @@ func TestCallWaitSameNodeUnknownFuncFailsFast(t *testing.T) {
 	defer system.Stop()
 
 	receiver := &callWaitTestReceiver{}
-	if _, err := system.CreateActor("receiver", receiver); err != nil {
-		t.Fatalf("create receiver: %v", err)
+	if _, errCode := system.CreateActor("receiver", receiver); ccode.IsFail(errCode) {
+		t.Fatalf("create receiver: errCode = %d", errCode)
 	}
 
 	for i := 0; i < 5000; i++ {
@@ -132,8 +132,8 @@ func TestCallWaitEmptyReplyData(t *testing.T) {
 	defer system.Stop()
 
 	receiver := &callWaitTestReceiver{}
-	if _, err := system.CreateActor("receiver", receiver); err != nil {
-		t.Fatalf("create receiver: %v", err)
+	if _, errCode := system.CreateActor("receiver", receiver); ccode.IsFail(errCode) {
+		t.Fatalf("create receiver: errCode = %d", errCode)
 	}
 
 	for i := 0; i < 5000; i++ {
@@ -162,8 +162,8 @@ func TestCallWaitSameNodeTimeout(t *testing.T) {
 	defer system.Stop()
 
 	receiver := &callWaitTestSlowReceiver{}
-	if _, err := system.CreateActor("receiver", receiver); err != nil {
-		t.Fatalf("create receiver: %v", err)
+	if _, errCode := system.CreateActor("receiver", receiver); ccode.IsFail(errCode) {
+		t.Fatalf("create receiver: errCode = %d", errCode)
 	}
 
 	for i := 0; i < 5000; i++ {

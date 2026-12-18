@@ -75,7 +75,7 @@ func New(p string, options ...Option) (*RotateLogs, error) {
 	}
 
 	if maxAge > 0 && rotationCount > 0 {
-		return nil, cerror.Error("options MaxAge and RotationCount cannot be both set")
+		return nil, cerror.Error("Options MaxAge and RotationCount cannot be both set")
 	}
 
 	if maxAge == 0 && rotationCount == 0 {
@@ -330,7 +330,7 @@ func (rl *RotateLogs) rotateNoLock(filename string) error {
 	}
 
 	if rl.maxAge <= 0 && rl.rotationCount <= 0 {
-		return cerror.Error("panic: maxAge and rotationCount are both set")
+		return cerror.Errorf("panic: maxAge and rotationCount are both set. [maxAge = %v, rotationCount = %d]", rl.maxAge, rl.rotationCount)
 	}
 
 	matches, err := filepath.Glob(rl.globPattern)

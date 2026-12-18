@@ -16,7 +16,7 @@ import (
 func NewConnectFromConfig(config cfacade.ProfileJSON, name string) (*Connect, error) {
 	address := config.GetString("address")
 	if address == "" {
-		return nil, cerror.Error("nats address is empty")
+		return nil, cerror.Errorf("nats address is empty. [name = %s]", name)
 	}
 
 	conn := NewConnect(name,

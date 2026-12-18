@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	cerror "github.com/cherry-game/cherry/error"
+	ccode "github.com/cherry-game/cherry/code"
 	cutils "github.com/cherry-game/cherry/extend/utils"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
@@ -362,27 +362,39 @@ func (p *Actor) canReceive() bool {
 	return p.State() != StopState
 }
 
-// PostRemote queues m into the remote mailbox. It returns false when m is nil,
-// its TargetPath is invalid, or the Actor is stopping, so callers (e.g. a
-// synchronous CallWait) can fail fast instead of waiting for the call timeout.
-func (p *Actor) PostRemote(m *cfacade.Message) bool {
-	if m == nil || m.TargetPath() == nil || !p.canReceive() {
-		return false
+// PostRemote queues m into the remote mailbox. It returns a cherryCode status
+// code: ActorMessageIsNil when m is nil, ActorPathIsNil when TargetPath is
+// invalid, ActorStopped when the Actor is stopping, or OK on success.
+func (p *Actor) PostRemote(m *cfacade.Message) int32 {
+	if m == nil {
+		return ccode.ActorMessageIsNil
+	}
+	if m.TargetPath() == nil {
+		return ccode.ActorPathIsNil
+	}
+	if !p.canReceive() {
+		return ccode.ActorStopped
 	}
 
 	p.remoteMail.Push(m)
-	return true
+	return ccode.OK
 }
 
-// PostLocal queues m into the local mailbox. It returns false when m is nil,
-// its TargetPath is invalid, or the Actor is stopping.
-func (p *Actor) PostLocal(m *cfacade.Message) bool {
-	if m == nil || m.TargetPath() == nil || !p.canReceive() {
-		return false
+// PostLocal queues m into the local mailbox. It returns a cherryCode status
+// code with the same meanings as PostRemote.
+func (p *Actor) PostLocal(m *cfacade.Message) int32 {
+	if m == nil {
+		return ccode.ActorMessageIsNil
+	}
+	if m.TargetPath() == nil {
+		return ccode.ActorPathIsNil
+	}
+	if !p.canReceive() {
+		return ccode.ActorStopped
 	}
 
 	p.localMail.Push(m)
-	return true
+	return ccode.OK
 }
 
 // receiveEvent queues a broadcast event delivered by the System.
@@ -423,10 +435,9 @@ func (*Actor) OnEventInvokeError(data cfacade.IEventData, err error) {
 	)
 }
 
-func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System) (*Actor, error) {
+func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System) (*Actor, int32) {
 	if strings.TrimSpace(actorID) == "" {
-		clog.Error("Actor id is nil.")
-		return nil, cerror.ActorIDIsNil
+		return nil, ccode.ActorIDIsNil
 	}
 
 	thisActor := Actor{
@@ -464,5 +475,5 @@ func newActor(actorID, childID string, handler cfacade.IActorHandler, c *System)
 
 	c.wg.Add(1)
 
-	return &thisActor, nil
+	return &thisActor, ccode.OK
 }

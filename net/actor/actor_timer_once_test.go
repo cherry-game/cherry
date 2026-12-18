@@ -1,6 +1,7 @@
 package cherryActor
 
 import (
+	ccode "github.com/cherry-game/cherry/code"
 	"testing"
 	"time"
 )
@@ -30,8 +31,8 @@ func TestTimerOneShotAutoCleanup(t *testing.T) {
 	defer s.Stop()
 
 	h := &onceCleanupHandler{result: make(chan bool, 1)}
-	if _, err := s.CreateActor("once_cleanup", h); err != nil {
-		t.Fatalf("create actor: %v", err)
+	if _, errCode := s.CreateActor("once_cleanup", h); ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	select {
@@ -77,8 +78,8 @@ func TestTimerOneShotPanicAutoCleanup(t *testing.T) {
 	defer s.Stop()
 
 	h := &oncePanicHandler{fired: make(chan struct{})}
-	if _, err := s.CreateActor("once_panic", h); err != nil {
-		t.Fatalf("create actor: %v", err)
+	if _, errCode := s.CreateActor("once_panic", h); ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	select {
@@ -135,8 +136,8 @@ func TestTimerRecurringRetainedUntilRemove(t *testing.T) {
 	defer s.Stop()
 
 	h := &recurringRetainHandler{result: make(chan recurringResult, 1)}
-	if _, err := s.CreateActor("recurring_retain", h); err != nil {
-		t.Fatalf("create actor: %v", err)
+	if _, errCode := s.CreateActor("recurring_retain", h); ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 
 	select {

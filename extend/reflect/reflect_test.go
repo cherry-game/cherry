@@ -17,14 +17,22 @@ func test1111() {}
 func TestGetFuncName(t *testing.T) {
 	f := &FunStruct{}
 
-	result0 := GetFuncName(f)
-	fmt.Println(result0)
+	if got := GetFuncName(f.A); got == "" {
+		t.Fatal("GetFuncName(method) returned empty string")
+	}
+	if got := GetFuncName(test1111); got == "" {
+		t.Fatal("GetFuncName(func) returned empty string")
+	}
 
-	result1 := GetFuncName(f.A)
-	fmt.Println(result1)
-
-	result2 := GetFuncName(test1111)
-	fmt.Println(result2)
+	// Non-function input is rejected with a panic.
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("GetFuncName(non-func) should panic")
+			}
+		}()
+		GetFuncName(f)
+	}()
 }
 
 func TestIsPtr(t *testing.T) {

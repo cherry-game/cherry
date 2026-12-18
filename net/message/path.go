@@ -59,7 +59,7 @@ func NewPath(nodeID, actorID interface{}) string {
 // Accepts "node.actor" (2-segment) or "node.actor.child" (3-segment) formats.
 func ToActorPath(path string) (*ActorPath, error) {
 	if path == "" {
-		return nil, cerr.ActorPathError
+		return nil, cerr.NewActorPathError(path)
 	}
 
 	p := strings.Split(path, cconst.DOT)
@@ -73,5 +73,5 @@ func ToActorPath(path string) (*ActorPath, error) {
 		return NewActorPath(p[0], p[1], p[2]), nil
 	}
 
-	return nil, cerr.ActorPathError
+	return nil, cerr.NewActorPathError(path)
 }

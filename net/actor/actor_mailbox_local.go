@@ -24,13 +24,13 @@ func (p *localMailBox) invoke(m *cfacade.Message) {
 		p.warnExecutionTimeout(m)
 
 		if rev := recover(); rev != nil {
-			p.thisActor.handler.OnLocalInvokeError(m, invokePanicError(rev))
+			p.thisActor.handler.OnLocalInvokeError(m, cerror.NewActorInvokePanicError(rev))
 		}
 	}()
 
 	funcInfo, found := p.GetFuncInfo(m.FuncName)
 	if !found {
-		p.thisActor.handler.OnLocalInvokeError(m, &cerror.ActorInvokeFuncNotFoundError{FuncName: m.FuncName})
+		p.thisActor.handler.OnLocalInvokeError(m, cerror.ActorInvokeFuncNotFound)
 		return
 	}
 
@@ -42,7 +42,7 @@ func (p *localMailBox) invoke(m *cfacade.Message) {
 // call decodes client args and invokes the handler with (session, args).
 func (p *localMailBox) call(fi *creflect.FuncInfo, m *cfacade.Message) error {
 	if p.thisActor.App() == nil {
-		return cerror.ActorInvokeAppNil
+		return cerror.NewActorInvokeAppNilError(p.thisActor.ActorID(), m.FuncName)
 	}
 
 	if err := p.encodeArgs(fi, 1, m); err != nil {

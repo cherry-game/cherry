@@ -3,6 +3,7 @@ package cherryActor
 import (
 	"testing"
 
+	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
 	cproto "github.com/cherry-game/cherry/net/proto"
 	cserializer "github.com/cherry-game/cherry/net/serializer"
@@ -21,16 +22,16 @@ func TestPostInvalidTargetRejected(t *testing.T) {
 		localMsg.Source = "callwait_test.driver"
 		localMsg.Target = target
 		localMsg.FuncName = "ping"
-		if s.PostLocal(localMsg) {
-			t.Fatalf("PostLocal with invalid target %q should return false", target)
+		if code := s.PostLocal(localMsg); code != ccode.ActorPathIsNil {
+			t.Fatalf("PostLocal with invalid target %q code = %d, want %d", target, code, ccode.ActorPathIsNil)
 		}
 
 		remoteMsg := cfacade.GetMessage()
 		remoteMsg.Source = "callwait_test.driver"
 		remoteMsg.Target = target
 		remoteMsg.FuncName = "ping"
-		if s.PostRemote(remoteMsg) {
-			t.Fatalf("PostRemote with invalid target %q should return false", target)
+		if code := s.PostRemote(remoteMsg); code != ccode.ActorPathIsNil {
+			t.Fatalf("PostRemote with invalid target %q code = %d, want %d", target, code, ccode.ActorPathIsNil)
 		}
 	}
 }
@@ -72,9 +73,9 @@ func TestActorPostInvalidTargetRejectedLoopSurvives(t *testing.T) {
 		gotRemote: make(chan struct{}),
 	}
 
-	ia, err := s.CreateActor("invalid_target_test", handler)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
+	ia, errCode := s.CreateActor("invalid_target_test", handler)
+	if ccode.IsFail(errCode) {
+		t.Fatalf("create actor: errCode = %d", errCode)
 	}
 	actor := ia.(*Actor)
 
@@ -87,16 +88,16 @@ func TestActorPostInvalidTargetRejectedLoopSurvives(t *testing.T) {
 		localMsg.FuncName = "local_ping"
 		localMsg.Args = []byte(`""`)
 		localMsg.Session = &cproto.Session{}
-		if actor.PostLocal(localMsg) {
-			t.Fatalf("Actor.PostLocal with invalid target %q should return false", target)
+		if code := actor.PostLocal(localMsg); code != ccode.ActorPathIsNil {
+			t.Fatalf("Actor.PostLocal with invalid target %q code = %d, want %d", target, code, ccode.ActorPathIsNil)
 		}
 
 		remoteMsg := cfacade.GetMessage()
 		remoteMsg.Source = "callwait_test.driver"
 		remoteMsg.Target = target
 		remoteMsg.FuncName = "remote_ping"
-		if actor.PostRemote(remoteMsg) {
-			t.Fatalf("Actor.PostRemote with invalid target %q should return false", target)
+		if code := actor.PostRemote(remoteMsg); code != ccode.ActorPathIsNil {
+			t.Fatalf("Actor.PostRemote with invalid target %q code = %d, want %d", target, code, ccode.ActorPathIsNil)
 		}
 	}
 
@@ -107,16 +108,16 @@ func TestActorPostInvalidTargetRejectedLoopSurvives(t *testing.T) {
 	validLocal.FuncName = "local_ping"
 	validLocal.Args = []byte(`""`)
 	validLocal.Session = &cproto.Session{}
-	if !actor.PostLocal(validLocal) {
-		t.Fatal("Actor.PostLocal with valid target should return true")
+	if code := actor.PostLocal(validLocal); ccode.IsFail(code) {
+		t.Fatalf("Actor.PostLocal with valid target code = %d, want OK", code)
 	}
 
 	validRemote := cfacade.GetMessage()
 	validRemote.Source = "callwait_test.driver"
 	validRemote.Target = "callwait_test.invalid_target_test"
 	validRemote.FuncName = "remote_ping"
-	if !actor.PostRemote(validRemote) {
-		t.Fatal("Actor.PostRemote with valid target should return true")
+	if code := actor.PostRemote(validRemote); ccode.IsFail(code) {
+		t.Fatalf("Actor.PostRemote with valid target code = %d, want OK", code)
 	}
 
 	waitClosed(t, handler.gotLocal, "local handler")

@@ -1,13 +1,12 @@
 package cherryActor
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
-	cerror "github.com/cherry-game/cherry/error"
+	ccode "github.com/cherry-game/cherry/code"
 )
 
 type stopTestHandler struct {
@@ -21,8 +20,8 @@ func TestCreateActorAfterStopFails(t *testing.T) {
 	s.Start(&callWaitTestApp{})
 	s.Stop()
 
-	if _, err := s.CreateActor("late_actor", &stopTestHandler{}); !errors.Is(err, cerror.ActorSystemStopped) {
-		t.Fatalf("CreateActor after Stop err = %v, want ActorSystemStopped", err)
+	if _, errCode := s.CreateActor("late_actor", &stopTestHandler{}); errCode != ccode.ActorSystemStopped {
+		t.Fatalf("CreateActor after Stop errCode = %d, want %d", errCode, ccode.ActorSystemStopped)
 	}
 }
 
@@ -42,9 +41,9 @@ func TestCreateActorConcurrentWithStop(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < perWorker; i++ {
 				id := fmt.Sprintf("stop_race_%d_%d", w, i)
-				_, err := s.CreateActor(id, &stopTestHandler{})
-				if err != nil && !errors.Is(err, cerror.ActorSystemStopped) {
-					t.Errorf("CreateActor(%s) err = %v", id, err)
+				_, errCode := s.CreateActor(id, &stopTestHandler{})
+				if ccode.IsFail(errCode) && errCode != ccode.ActorSystemStopped {
+					t.Errorf("CreateActor(%s) errCode = %d", id, errCode)
 				}
 			}
 		}(w)

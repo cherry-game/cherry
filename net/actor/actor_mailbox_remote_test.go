@@ -31,8 +31,8 @@ func TestCallWaitSameNodeEncodeArgsFailsFast(t *testing.T) {
 	defer system.Stop()
 
 	handler := &replyTestHandler{called: make(chan struct{})}
-	if _, err := system.CreateActor("receiver", handler); err != nil {
-		t.Fatalf("create receiver: %v", err)
+	if _, errCode := system.CreateActor("receiver", handler); ccode.IsFail(errCode) {
+		t.Fatalf("create receiver: errCode = %d", errCode)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)

@@ -3,6 +3,7 @@ package pomelo
 import (
 	"net"
 
+	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	"github.com/nats-io/nuid"
@@ -149,8 +150,8 @@ func (p *Gate) onConnect(conn net.Conn) {
 		newAgentHandler = p.newAgentFunc(agent)
 	)
 
-	if _, err := p.app.ActorSystem().CreateActor(string(sid), newAgentHandler); err != nil {
-		clog.Warnf("Create agent actor fail. err = %v", err)
+	if _, errCode := p.app.ActorSystem().CreateActor(sid, newAgentHandler); ccode.IsFail(errCode) {
+		clog.Warnf("Create agent actor fail. errCode = %d", errCode)
 		if closeErr := conn.Close(); closeErr != nil {
 			clog.Warnf("Close agent conn fail. sid = %s, err = %v", sid, closeErr)
 		}

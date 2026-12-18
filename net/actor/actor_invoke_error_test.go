@@ -8,7 +8,7 @@ import (
 )
 
 func TestInvokePanicErrorKind(t *testing.T) {
-	err := invokePanicError("boom")
+	err := cerror.NewActorInvokePanicError("boom")
 
 	var panicErr *cerror.ActorInvokePanicError
 	if !errors.As(err, &panicErr) {
@@ -21,21 +21,16 @@ func TestInvokePanicErrorKind(t *testing.T) {
 }
 
 func TestInvokeFuncNotFoundErrorKind(t *testing.T) {
-	err := &cerror.ActorInvokeFuncNotFoundError{FuncName: "missing"}
+	err := cerror.ActorInvokeFuncNotFound
 
-	var notFound *cerror.ActorInvokeFuncNotFoundError
-	if !errors.As(err, &notFound) {
-		t.Fatalf("errors.As(*ActorInvokeFuncNotFoundError) = false, err = %v", err)
-	}
-
-	if notFound.FuncName != "missing" {
-		t.Fatalf("func name = %s, want missing", notFound.FuncName)
+	if !errors.Is(err, cerror.ActorInvokeFuncNotFound) {
+		t.Fatalf("errors.Is(ActorInvokeFuncNotFound) = false, err = %v", err)
 	}
 }
 
 func TestInvokeEncodeArgsErrorKind(t *testing.T) {
 	cause := errors.New("decode failed")
-	err := &cerror.ActorInvokeEncodeArgsError{FuncName: "doSomething", Err: cause}
+	err := cerror.NewActorInvokeEncodeArgsError("doSomething", cause)
 
 	if !errors.Is(err, cause) {
 		t.Fatalf("errors.Is(cause) = false, err = %v", err)
@@ -52,9 +47,13 @@ func TestInvokeEncodeArgsErrorKind(t *testing.T) {
 }
 
 func TestInvokeAppNilErrorKind(t *testing.T) {
-	err := cerror.ActorInvokeAppNil
+	err := cerror.NewActorInvokeAppNilError("actor-1", "fn")
 
-	if !errors.Is(err, cerror.ActorInvokeAppNil) {
-		t.Fatalf("errors.Is(ActorInvokeAppNil) = false, err = %v", err)
+	var appErr *cerror.ActorInvokeAppNilError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("errors.As(*ActorInvokeAppNilError) = false, err = %v", err)
+	}
+	if appErr.ActorID != "actor-1" || appErr.FuncName != "fn" {
+		t.Fatalf("unexpected error fields: %+v", appErr)
 	}
 }

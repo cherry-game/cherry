@@ -207,29 +207,19 @@ func (p *Component) getMessageCodec() cfacade.IMessageCodec {
 func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("NodeID not found in discovery. [nodeID = %s]", nodeID)
-		return cerror.DiscoveryNotFoundNode
-	}
-
-	bytes, err := p.getMessageCodec().Marshal(msg)
-	if err != nil {
-		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
-			nodeID,
-			err,
-		)
-		return cerror.ClusterPacketMarshalFail
+		return cerror.NewClusterNodeNotFoundError(nodeID, msg.Source, msg.Target, msg.FuncName)
 	}
 
 	nodeType := member.GetNodeType()
 	subject := p.GetLocalSubject(p.prefix, nodeType, nodeID)
-	err = p.publishConnect.Publish(subject, bytes)
-	if err != nil {
-		clog.Warnf("Nats publish fail. [nodeID = %s, err = %v]",
-			nodeID,
-			err,
-		)
 
-		return cerror.ClusterPublishFail
+	bytes, err := p.getMessageCodec().Marshal(msg)
+	if err != nil {
+		return cerror.NewClusterMarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
+	}
+
+	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+		return cerror.NewClusterPublishError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
 	return nil
@@ -238,29 +228,19 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("NodeID not found in discovery. [nodeID = %s]", nodeID)
-		return cerror.DiscoveryNotFoundNode
-	}
-
-	bytes, err := p.getMessageCodec().Marshal(msg)
-	if err != nil {
-		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
-			nodeID,
-			err,
-		)
-		return cerror.ClusterPacketMarshalFail
+		return cerror.NewClusterNodeNotFoundError(nodeID, msg.Source, msg.Target, msg.FuncName)
 	}
 
 	nodeType := member.GetNodeType()
 	subject := p.GetRemoteSubject(p.prefix, nodeType, nodeID)
-	err = p.publishConnect.Publish(subject, bytes)
-	if err != nil {
-		clog.Warnf("Nats publish fail. [nodeID = %s, err = %v]",
-			nodeID,
-			err,
-		)
 
-		return cerror.ClusterPublishFail
+	bytes, err := p.getMessageCodec().Marshal(msg)
+	if err != nil {
+		return cerror.NewClusterMarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
+	}
+
+	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+		return cerror.NewClusterPublishError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
 	return nil
@@ -268,105 +248,56 @@ func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 
 func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) error {
 	if nodeType == "" {
-		return cerror.ClusterNodeTypeIsNil
+		return cerror.NewClusterNodeTypeIsNilError(nodeType)
 	}
 
 	if members := p.App().Discovery().ListByType(nodeType); len(members) < 1 {
-		return cerror.ClusterNodeTypeMemberNotFound
+		return cerror.NewClusterNodeTypeNotFoundError(nodeType)
 	}
 
 	subject := p.GetRemoteTypeSubject(p.prefix, nodeType)
 
 	bytes, err := p.getMessageCodec().Marshal(msg)
 	if err != nil {
-		clog.Warnf("Marshal error. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-			nodeType,
-			subject,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-			err,
-		)
-
-		return cerror.ClusterPacketMarshalFail
+		return cerror.NewClusterMarshalError("", nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
-	err = p.publishConnect.Publish(subject, bytes)
-	if err != nil {
-		clog.Warnf("Nats Publish fail. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-			nodeType,
-			subject,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-			err,
-		)
-
-		return cerror.ClusterPublishFail
+	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+		return cerror.NewClusterPublishError("", nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
 	return nil
 }
 
-func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout ...time.Duration) ([]byte, int32) {
+func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout ...time.Duration) ([]byte, error) {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
-		clog.Warnf("NodeID not found in discovery. [nodeID = %s, source = %s, target = %s, funcName = %s]",
-			nodeID,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-		)
-
-		return nil, ccode.DiscoveryNotFoundNode
-	}
-
-	reqBytes, err := p.getMessageCodec().Marshal(msg)
-	if err != nil {
-		clog.Warnf("Marshal fail. [nodeID = %s, source = %s, target = %s, funcName = %s, err = %v]",
-			nodeID,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-			err,
-		)
-
-		return nil, ccode.RPCMarshalError
+		return nil, cerror.NewClusterNodeNotFoundError(nodeID, msg.Source, msg.Target, msg.FuncName)
 	}
 
 	nodeType := member.GetNodeType()
 	subject := p.GetRemoteSubject(p.prefix, nodeType, nodeID)
 
+	reqBytes, err := p.getMessageCodec().Marshal(msg)
+	if err != nil {
+		return nil, cerror.NewClusterMarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
+	}
+
 	natsData, err := p.RequestSync(subject, reqBytes, timeout...)
 	if err != nil {
-		clog.Warnf("Nats request fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-			nodeID,
-			subject,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-			err,
-		)
-
-		return nil, ccode.RPCRemoteExecuteError
+		return nil, cerror.NewClusterRequestError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
 	rsp := &cproto.Response{}
 	if err = proto.Unmarshal(natsData, rsp); err != nil {
-		clog.Warnf("Unmarshal fail. [nodeID = %s, subject = %s, source = %s, target = %s, funcName = %s, rsp = %v, err = %v]",
-			nodeID,
-			subject,
-			msg.Source,
-			msg.Target,
-			msg.FuncName,
-			rsp,
-			err,
-		)
-
-		return nil, ccode.RPCUnmarshalError
+		return nil, cerror.NewClusterUnmarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
-	return rsp.Data, rsp.Code
+	if ccode.IsFail(rsp.Code) {
+		return nil, cerror.NewCodeError("Request Remote failed", rsp.Code)
+	}
+
+	return rsp.Data, nil
 }
 
 func (p *Component) RequestSync(subject string, data []byte, timeout ...time.Duration) ([]byte, error) {

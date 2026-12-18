@@ -69,7 +69,7 @@ func (p *actorEvent) Pop() cfacade.IEventData {
 func (p *actorEvent) invoke(data cfacade.IEventData) {
 	funcList, found := p.funcMap[data.Name()]
 	if !found {
-		p.thisActor.handler.OnEventInvokeError(data, &cerror.ActorInvokeFuncNotFoundError{FuncName: data.Name()})
+		p.thisActor.handler.OnEventInvokeError(data, cerror.ActorInvokeFuncNotFound)
 		return
 	}
 
@@ -83,7 +83,7 @@ func (p *actorEvent) invoke(data cfacade.IEventData) {
 func (p *actorEvent) invokeEventFunc(eventFunc IEventFunc, data cfacade.IEventData) {
 	defer func() {
 		if rev := recover(); rev != nil {
-			p.thisActor.handler.OnEventInvokeError(data, invokePanicError(rev))
+			p.thisActor.handler.OnEventInvokeError(data, cerror.NewActorInvokePanicError(rev))
 		}
 	}()
 

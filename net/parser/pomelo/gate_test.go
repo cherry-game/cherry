@@ -2,7 +2,7 @@ package pomelo
 
 import (
 	"encoding/json"
-	"errors"
+	ccode "github.com/cherry-game/cherry/code"
 	"io"
 	"net"
 	"reflect"
@@ -38,15 +38,15 @@ func (*gateTestApp) Serializer() cfacade.ISerializer { return gateTestSerializer
 
 type gateTestActorSystem struct {
 	cfacade.IActorSystem
-	createErr   error
-	createID    string
-	createCalls int32
+	createErrCode int32
+	createID      string
+	createCalls   int32
 }
 
-func (p *gateTestActorSystem) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.IActor, error) {
+func (p *gateTestActorSystem) CreateActor(id string, handler cfacade.IActorHandler) (cfacade.IActor, int32) {
 	p.createCalls++
 	p.createID = id
-	return nil, p.createErr
+	return nil, p.createErrCode
 }
 
 // gateTestActorHandler is never invoked because CreateActor fails; embedding
@@ -85,7 +85,7 @@ func (p *gateTestConn) SetWriteDeadline(time.Time) error { return nil }
 // When CreateActor fails the connection must be closed without binding the sid
 // or starting the agent.
 func TestGateOnConnectCreateActorFailureClosesConn(t *testing.T) {
-	actorSystem := &gateTestActorSystem{createErr: errors.New("create actor failed")}
+	actorSystem := &gateTestActorSystem{createErrCode: ccode.ActorIDIsNil}
 	app := &gateTestApp{actorSystem: actorSystem}
 	gate := NewGate(app)
 
