@@ -719,7 +719,7 @@ const file_proto_proto_rawDesc = "" +
 	"\x03sid\x18\x01 \x01(\tR\x03sid\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\x03R\x03uid\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\fR\x06reason\x12\x14\n" +
-	"\x05close\x18\x04 \x01(\bR\x05closeB;Z9github.com/cherry-game/cherry/net/proto/proto;cherryProtob\x06proto3"
+	"\x05close\x18\x04 \x01(\bR\x05closeB5Z3github.com/cherry-game/cherry/net/proto;cherryProtob\x06proto3"
 
 var (
 	file_proto_proto_rawDescOnce sync.Once

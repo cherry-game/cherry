@@ -8,6 +8,7 @@ import (
 	cerror "github.com/cherry-game/cherry/error"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
+	ccodec "github.com/cherry-game/cherry/net/message/codec"
 	cnats "github.com/cherry-game/cherry/net/nats"
 	cproto "github.com/cherry-game/cherry/net/proto"
 	cprofile "github.com/cherry-game/cherry/profile"
@@ -30,6 +31,7 @@ type (
 		remoteNodeTypeSubject string         // remote node type subject
 		publishConnect        *cnats.Connect // send: Publish/Request/ReplySync
 		subscribeConnect      *cnats.Connect // receive: Subscribe
+		messageCodec          cfacade.IMessageCodec
 	}
 
 	natsSubjects struct {
@@ -42,6 +44,7 @@ type (
 
 func New() *Component {
 	return &Component{
+		messageCodec: ccodec.NewProtobufCodec(),
 		natsSubjects: natsSubjects{
 			localSubjectFormat:      "cherry-%s.local.%s.%s",
 			remoteSubjectFormat:     "cherry-%s.remote.%s.%s",
@@ -112,7 +115,7 @@ func (p *Component) loadNatsConfig() {
 func (p *Component) localProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
-		if err := msg.Unmarshal(natsMsg.Data); err != nil {
+		if err := p.getMessageCodec().Unmarshal(natsMsg.Data, msg); err != nil {
 			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %s]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
@@ -136,7 +139,7 @@ func (p *Component) localProcess() {
 func (p *Component) remoteProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
-		if err := msg.Unmarshal(natsMsg.Data); err != nil {
+		if err := p.getMessageCodec().Unmarshal(natsMsg.Data, msg); err != nil {
 			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
@@ -165,7 +168,7 @@ func (p *Component) remoteProcess() {
 func (p *Component) remoteTypeProcess() {
 	process := func(natsMsg *nats.Msg) {
 		msg := cfacade.GetMessage()
-		if err := msg.Unmarshal(natsMsg.Data); err != nil {
+		if err := p.getMessageCodec().Unmarshal(natsMsg.Data, msg); err != nil {
 			clog.Warnf("Unmarshal fail. [subject = %s, dataLen = %d, err = %v]",
 				natsMsg.Subject,
 				len(natsMsg.Data),
@@ -186,6 +189,21 @@ func (p *Component) remoteTypeProcess() {
 	}
 }
 
+// SetMessageCodec replaces the codec used to encode/decode cluster messages.
+// It must be called before Init; a nil codec is ignored.
+func (p *Component) SetMessageCodec(codec cfacade.IMessageCodec) {
+	if codec != nil {
+		p.messageCodec = codec
+	}
+}
+
+func (p *Component) getMessageCodec() cfacade.IMessageCodec {
+	if p.messageCodec == nil {
+		return ccodec.NewProtobufCodec()
+	}
+	return p.messageCodec
+}
+
 func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 	member, found := p.App().Discovery().GetMember(nodeID)
 	if !found {
@@ -193,7 +211,7 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 		return cerror.DiscoveryNotFoundNode
 	}
 
-	bytes, err := msg.Marshal()
+	bytes, err := p.getMessageCodec().Marshal(msg)
 	if err != nil {
 		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
 			nodeID,
@@ -224,7 +242,7 @@ func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 		return cerror.DiscoveryNotFoundNode
 	}
 
-	bytes, err := msg.Marshal()
+	bytes, err := p.getMessageCodec().Marshal(msg)
 	if err != nil {
 		clog.Warnf("Marshal error. [nodeID = %s, err = %v]",
 			nodeID,
@@ -259,7 +277,7 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 
 	subject := p.GetRemoteTypeSubject(p.prefix, nodeType)
 
-	bytes, err := msg.Marshal()
+	bytes, err := p.getMessageCodec().Marshal(msg)
 	if err != nil {
 		clog.Warnf("Marshal error. [nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeType,
@@ -303,7 +321,7 @@ func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout .
 		return nil, ccode.DiscoveryNotFoundNode
 	}
 
-	reqBytes, err := msg.Marshal()
+	reqBytes, err := p.getMessageCodec().Marshal(msg)
 	if err != nil {
 		clog.Warnf("Marshal fail. [nodeID = %s, source = %s, target = %s, funcName = %s, err = %v]",
 			nodeID,
