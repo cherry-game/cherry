@@ -11,7 +11,7 @@ package cherryFacade
 // Multiple implementations may coexist (e.g. "json", "protobuf");
 // the Name() method identifies which codec is in use.
 type ISerializer interface {
-	Marshal(v interface{}) ([]byte, error)   // encode a value into bytes
+	Name() string                               // codec name (e.g. "json", "protobuf")
+	Marshal(v interface{}) ([]byte, error)      // encode a value into bytes
 	Unmarshal(data []byte, v interface{}) error // decode bytes into a value
-	Name() string                             // codec name (e.g. "json", "protobuf")
 }

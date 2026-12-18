@@ -17,7 +17,6 @@ type testNode struct{}
 func (testNode) NodeID() string                { return "test-node" }
 func (testNode) NodeType() string              { return "game" }
 func (testNode) Address() string               { return "" }
-func (testNode) RpcAddress() string            { return "" }
 func (testNode) Settings() cfacade.ProfileJSON { return nil }
 func (testNode) Enabled() bool                 { return true }
 

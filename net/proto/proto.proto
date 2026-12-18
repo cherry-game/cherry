@@ -16,7 +16,6 @@ message NodeID {
 message Member {
   string              nodeID = 1;           // node id
   string              nodeType = 2;         // node type
-  string              address = 3;          // rpc ip address
   map<string, string> settings = 4;         // node settings data
   int64               heartbeatTimeout = 6; // The heartbeat timeout period (in milliseconds) for custom node configuration
 }

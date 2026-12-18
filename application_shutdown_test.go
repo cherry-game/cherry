@@ -14,10 +14,9 @@ const shutdownTestTimeout = 5 * time.Second
 // shutdownTestNode is a minimal cfacade.INode with valid settings for NewAppNode.
 type shutdownTestNode struct{}
 
-func (shutdownTestNode) NodeID() string     { return "shutdown-test-node" }
-func (shutdownTestNode) NodeType() string   { return "game" }
-func (shutdownTestNode) Address() string    { return "" }
-func (shutdownTestNode) RpcAddress() string { return "" }
+func (shutdownTestNode) NodeID() string   { return "shutdown-test-node" }
+func (shutdownTestNode) NodeType() string { return "game" }
+func (shutdownTestNode) Address() string  { return "" }
 func (shutdownTestNode) Settings() cfacade.ProfileJSON {
 	return cprofile.Wrap(map[string]any{})
 }

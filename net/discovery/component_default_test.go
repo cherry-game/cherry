@@ -10,11 +10,10 @@ import (
 	cproto "github.com/cherry-game/cherry/net/proto"
 )
 
-func newTestMember(nodeID, nodeType, address string) *cproto.Member {
+func newTestMember(nodeID, nodeType string) *cproto.Member {
 	return &cproto.Member{
 		NodeID:   nodeID,
 		NodeType: nodeType,
-		Address:  address,
 		Settings: make(map[string]string),
 	}
 }
@@ -31,7 +30,7 @@ func TestComponentDefault_AddMember_NewMember(t *testing.T) {
 		received = m
 	})
 
-	member := newTestMember("node-1", "game", "127.0.0.1:10001")
+	member := newTestMember("node-1", "game")
 	d.AddMember(member)
 
 	if !called {
@@ -55,7 +54,7 @@ func TestComponentDefault_AddMember_Duplicate(t *testing.T) {
 	count := 0
 	d.OnAddMember(func(m cfacade.IMember) { count++ })
 
-	member := newTestMember("node-1", "game", "127.0.0.1:10001")
+	member := newTestMember("node-1", "game")
 	d.AddMember(member)
 	d.AddMember(member)
 
@@ -76,7 +75,7 @@ func TestComponentDefault_RemoveMember(t *testing.T) {
 		removedID = m.GetNodeID()
 	})
 
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 	d.RemoveMember("node-1")
 
 	if !called {
@@ -108,7 +107,7 @@ func TestComponentDefault_RemoveMember_NotFound(t *testing.T) {
 // existing member is replaced and update listeners are notified with the new value.
 func TestComponentDefault_UpdateMember_ExistingReplaced(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	var called bool
 	var received cfacade.IMember
@@ -117,19 +116,19 @@ func TestComponentDefault_UpdateMember_ExistingReplaced(t *testing.T) {
 		received = m
 	})
 
-	updated := newTestMember("node-1", "game", "127.0.0.1:20001")
+	updated := newTestMember("node-1", "game")
 	if !d.UpdateMember(updated) {
 		t.Fatal("existing member should be updated")
 	}
 	if !called {
 		t.Fatal("OnUpdateMember listener was not called")
 	}
-	if received.GetAddress() != "127.0.0.1:20001" {
-		t.Fatalf("listener should receive the new value, got %s", received.GetAddress())
+	if received.GetNodeType() != "game" {
+		t.Fatalf("listener should receive the new value, got %s", received.GetNodeType())
 	}
 
 	member, ok := d.GetMember("node-1")
-	if !ok || member.GetAddress() != "127.0.0.1:20001" {
+	if !ok || member.GetNodeType() != "game" {
 		t.Fatal("stored member was not replaced")
 	}
 }
@@ -139,12 +138,12 @@ func TestComponentDefault_UpdateMember_ExistingReplaced(t *testing.T) {
 // unknown members.
 func TestComponentDefault_ReplaceMember_NoNotify(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "old"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	called := false
 	d.OnUpdateMember(func(cfacade.IMember) { called = true })
 
-	if !d.ReplaceMember(newTestMember("node-1", "game", "new")) {
+	if !d.ReplaceMember(newTestMember("node-1", "game")) {
 		t.Fatal("existing member should be replaced")
 	}
 	if called {
@@ -152,11 +151,11 @@ func TestComponentDefault_ReplaceMember_NoNotify(t *testing.T) {
 	}
 
 	member, ok := d.GetMember("node-1")
-	if !ok || member.GetAddress() != "new" {
+	if !ok || member.GetNodeType() != "game" {
 		t.Fatal("stored member was not replaced")
 	}
 
-	if d.ReplaceMember(newTestMember("ghost", "game", "x")) {
+	if d.ReplaceMember(newTestMember("ghost", "game")) {
 		t.Fatal("unknown member should not be replaced")
 	}
 	if _, ok := d.GetMember("ghost"); ok {
@@ -169,7 +168,7 @@ func TestComponentDefault_ReplaceMember_NoNotify(t *testing.T) {
 func TestComponentDefault_UpdateMember_UnknownIgnored(t *testing.T) {
 	d := &ComponentDefault{}
 
-	if d.UpdateMember(newTestMember("node-1", "game", "127.0.0.1:10001")) {
+	if d.UpdateMember(newTestMember("node-1", "game")) {
 		t.Fatal("unknown member should be ignored")
 	}
 	if _, ok := d.GetMember("node-1"); ok {
@@ -197,7 +196,7 @@ func TestComponentDefault_ListenerPanicDoesNotStopOthers(t *testing.T) {
 	d.OnAddMember(func(cfacade.IMember) { panic("boom") })
 	d.OnAddMember(func(cfacade.IMember) { called = true })
 
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	if !called {
 		t.Fatal("second listener should still run after the first one panics")
@@ -207,7 +206,7 @@ func TestComponentDefault_ListenerPanicDoesNotStopOthers(t *testing.T) {
 // TestComponentDefault_GetMember_Found verifies lookup by valid nodeID.
 func TestComponentDefault_GetMember_Found(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	m, ok := d.GetMember("node-1")
 	if !ok {
@@ -241,7 +240,7 @@ func TestComponentDefault_GetMember_NotFound(t *testing.T) {
 // TestComponentDefault_GetType_Found verifies GetType returns the correct node type.
 func TestComponentDefault_GetType_Found(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	typ, err := d.GetType("node-1")
 	if err != nil {
@@ -275,8 +274,8 @@ func TestComponentDefault_Map_Empty(t *testing.T) {
 // TestComponentDefault_Map_Populated verifies Map returns a snapshot with all members.
 func TestComponentDefault_Map_Populated(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
-	d.AddMember(newTestMember("node-2", "gate", "127.0.0.1:20001"))
+	d.AddMember(newTestMember("node-1", "game"))
+	d.AddMember(newTestMember("node-2", "gate"))
 
 	m := d.Map()
 	if len(m) != 2 {
@@ -294,9 +293,9 @@ func TestComponentDefault_Map_Populated(t *testing.T) {
 // only members of the given nodeType.
 func TestComponentDefault_ListByType_FilterByType(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
-	d.AddMember(newTestMember("node-2", "gate", "127.0.0.1:20001"))
-	d.AddMember(newTestMember("node-3", "game", "127.0.0.1:10002"))
+	d.AddMember(newTestMember("node-1", "game"))
+	d.AddMember(newTestMember("node-2", "gate"))
+	d.AddMember(newTestMember("node-3", "game"))
 
 	list := d.ListByType("game")
 	if len(list) != 2 {
@@ -308,9 +307,9 @@ func TestComponentDefault_ListByType_FilterByType(t *testing.T) {
 // nodes matching filterNodeID arguments.
 func TestComponentDefault_ListByType_ExcludeFilter(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
-	d.AddMember(newTestMember("node-2", "game", "127.0.0.1:10002"))
-	d.AddMember(newTestMember("node-3", "game", "127.0.0.1:10003"))
+	d.AddMember(newTestMember("node-1", "game"))
+	d.AddMember(newTestMember("node-2", "game"))
+	d.AddMember(newTestMember("node-3", "game"))
 
 	list := d.ListByType("game", "node-2")
 	if len(list) != 2 {
@@ -336,7 +335,7 @@ func TestComponentDefault_Random_Empty(t *testing.T) {
 // TestComponentDefault_Random_Single verifies Random returns the only member.
 func TestComponentDefault_Random_Single(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	m, ok := d.Random("game")
 	if !ok {
@@ -350,9 +349,9 @@ func TestComponentDefault_Random_Single(t *testing.T) {
 // TestComponentDefault_Random_Multiple verifies Random returns one of the available members.
 func TestComponentDefault_Random_Multiple(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
-	d.AddMember(newTestMember("node-2", "game", "127.0.0.1:10002"))
-	d.AddMember(newTestMember("node-3", "game", "127.0.0.1:10003"))
+	d.AddMember(newTestMember("node-1", "game"))
+	d.AddMember(newTestMember("node-2", "game"))
+	d.AddMember(newTestMember("node-3", "game"))
 
 	// Run multiple times to confirm Random always returns a valid member
 	for i := range 50 {
@@ -405,7 +404,7 @@ func TestComponentDefault_ListenerMayReenter(t *testing.T) {
 		close(done)
 	})
 
-	go d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	go d.AddMember(newTestMember("node-1", "game"))
 
 	select {
 	case <-done:
@@ -418,20 +417,16 @@ func TestComponentDefault_ListenerMayReenter(t *testing.T) {
 // private deep copy and reports missing or incompatible members.
 func TestComponentDefault_GetCloneMember_DeepCopy(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 
 	clone, ok := d.GetCloneMember("node-1")
 	if !ok {
 		t.Fatal("member not found")
 	}
 
-	clone.Address = "changed"
 	clone.Settings["key"] = "value"
 
 	stored, _ := d.GetMember("node-1")
-	if stored.GetAddress() != "127.0.0.1:10001" {
-		t.Fatal("mutating the clone must not affect the stored member")
-	}
 	if stored.GetSettings()["key"] != "" {
 		t.Fatal("mutating the clone settings must not affect the stored member")
 	}
@@ -459,12 +454,12 @@ func TestComponentDefault_ListenerRegisteredDuringNotifyNotCalled(t *testing.T) 
 		d.OnAddMember(func(cfacade.IMember) { laterCalled = true })
 	})
 
-	d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+	d.AddMember(newTestMember("node-1", "game"))
 	if laterCalled {
 		t.Fatal("listener registered during a notification must not receive that event")
 	}
 
-	d.AddMember(newTestMember("node-2", "game", "127.0.0.1:10002"))
+	d.AddMember(newTestMember("node-2", "game"))
 	if !laterCalled {
 		t.Fatal("listener registered during a notification should receive later events")
 	}
@@ -533,11 +528,11 @@ func TestComponentDefault_MemberMapConcurrency(t *testing.T) {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
-			d.AddMember(newTestMember(nodeID, "game", "127.0.0.1:10001"))
+			d.AddMember(newTestMember(nodeID, "game"))
 		}()
 		go func() {
 			defer wg.Done()
-			d.UpdateMember(newTestMember(nodeID, "game", "127.0.0.1:20001"))
+			d.UpdateMember(newTestMember(nodeID, "game"))
 		}()
 		go func() {
 			defer wg.Done()

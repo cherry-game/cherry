@@ -919,7 +919,6 @@ func NewMemberWithApp(app cfacade.IApplication) *cproto.Member {
 	return &cproto.Member{
 		NodeID:           app.NodeID(),
 		NodeType:         app.NodeType(),
-		Address:          app.RpcAddress(),
 		HeartbeatTimeout: clusterHeartbeatTimeout,
 		Settings:         make(map[string]string),
 	}

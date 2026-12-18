@@ -42,7 +42,6 @@ import cherryDiscovery "github.com/cherry-game/cherry/net/discovery"
         "game": [
             {
                 "node_id": "game-1",
-                "rpc_address": "127.0.0.1:10001",
                 "__settings__": {
                     "region": "us-west"
                 }
@@ -50,8 +49,7 @@ import cherryDiscovery "github.com/cherry-game/cherry/net/discovery"
         ],
         "gate": [
             {
-                "node_id": "gate-1",
-                "rpc_address": "127.0.0.1:20001"
+                "node_id": "gate-1"
             }
         ]
     }

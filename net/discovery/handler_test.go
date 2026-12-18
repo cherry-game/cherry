@@ -19,22 +19,22 @@ func TestComponentMaster_HandleMessageHeaderActions(t *testing.T) {
 	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "gate"})
 
 	// Worker applies add action.
-	addData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	addData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "old"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
 	m.handleMessage(newActionMsg(actionAdd, addData))
-	if member, ok := m.GetMember("worker-2"); !ok || member.GetAddress() != "old" {
+	if member, ok := m.GetMember("worker-2"); !ok || member.GetSettings()["state"] != "old" {
 		t.Fatal("add action was not applied")
 	}
 
 	// Update action replaces the existing member.
-	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Address: "new", Settings: map[string]string{}})
+	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "new"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
 	m.handleMessage(newActionMsg(actionUpdate, updateData))
-	if member, ok := m.GetMember("worker-2"); !ok || member.GetAddress() != "new" {
+	if member, ok := m.GetMember("worker-2"); !ok || member.GetSettings()["state"] != "new" {
 		t.Fatal("update action was not applied")
 	}
 
@@ -77,12 +77,12 @@ func TestComponentMaster_RegisterReplyReplacesSnapshot(t *testing.T) {
 	m.registered.Store(false)
 	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game"})
 	m.AddMember(&cproto.Member{NodeID: "stale-1", NodeType: "game"})
-	m.AddMember(&cproto.Member{NodeID: "worker-2", NodeType: "game", Address: "old"})
+	m.AddMember(&cproto.Member{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "old"}})
 
 	list := &cproto.MemberList{List: []*cproto.Member{
-		{NodeID: "worker-1", NodeType: "game", Address: "self"},
-		{NodeID: "master-1", NodeType: "master", Address: "m"},
-		{NodeID: "worker-2", NodeType: "game", Address: "new"},
+		{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "self"}},
+		{NodeID: "master-1", NodeType: "master", Settings: map[string]string{"state": "m"}},
+		{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "new"}},
 	}}
 	data, err := m.App().Serializer().Marshal(list)
 	if err != nil {
@@ -96,13 +96,13 @@ func TestComponentMaster_RegisterReplyReplacesSnapshot(t *testing.T) {
 	if _, ok := m.GetMember("stale-1"); ok {
 		t.Fatal("stale member not in snapshot should be removed")
 	}
-	if member, ok := m.GetMember("master-1"); !ok || member.GetAddress() != "m" {
+	if member, ok := m.GetMember("master-1"); !ok || member.GetSettings()["state"] != "m" {
 		t.Fatal("snapshot member should be added")
 	}
-	if member, ok := m.GetMember("worker-2"); !ok || member.GetAddress() != "new" {
+	if member, ok := m.GetMember("worker-2"); !ok || member.GetSettings()["state"] != "new" {
 		t.Fatal("existing member should be replaced by snapshot")
 	}
-	if member, ok := m.GetMember("worker-1"); !ok || member.GetAddress() != "" {
+	if member, ok := m.GetMember("worker-1"); !ok || member.GetSettings()["state"] != "" {
 		t.Fatal("self member must not be replaced by snapshot")
 	}
 	if !m.registered.Load() {
@@ -121,14 +121,14 @@ func TestComponentMaster_RegisterReplyReplacesSnapshot(t *testing.T) {
 
 func TestComponentMaster_UpdateAndUnregisterRequests(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
-	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "old"}})
 
-	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "new", Settings: map[string]string{}})
+	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "new"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
 	m.handleMessage(newActionMsg(actionUpdateRequest, updateData))
-	if member, ok := m.GetMember("worker-1"); !ok || member.GetAddress() != "new" {
+	if member, ok := m.GetMember("worker-1"); !ok || member.GetSettings()["state"] != "new" {
 		t.Fatal("update_request should update the master member table")
 	}
 	if _, ok := m.lastAtMap.Load("worker-1"); !ok {
@@ -223,7 +223,7 @@ func TestComponentMaster_WorkerIgnoresBroadcastsBeforeRegister(t *testing.T) {
 	m := newTestMaster("worker-1", "master-1")
 	m.registered.Store(false)
 
-	addData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	addData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "old"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestComponentMaster_WorkerIgnoresBroadcastsBeforeRegister(t *testing.T) {
 		t.Fatal("worker must ignore add broadcasts before registration completes")
 	}
 
-	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Address: "new", Settings: map[string]string{}})
+	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-2", NodeType: "game", Settings: map[string]string{"state": "new"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}

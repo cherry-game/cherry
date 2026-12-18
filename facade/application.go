@@ -18,7 +18,6 @@ type (
 		NodeID() string        // globally unique node ID
 		NodeType() string      // node type (e.g. "game", "gate", "map")
 		Address() string       // public listen address (for frontend nodes)
-		RpcAddress() string    // RPC listen address (reserved)
 		Settings() ProfileJSON // node settings from profile
 		Enabled() bool         // whether this node is enabled
 	}

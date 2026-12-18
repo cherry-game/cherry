@@ -21,7 +21,6 @@ func newTestMaster(nodeID, masterID string) *ComponentMaster {
 	app := &mockApp{
 		nodeID:   nodeID,
 		nodeType: "game",
-		rpcAddr:  "127.0.0.1:10001",
 		serial:   mockSerializer{},
 	}
 	m.Set(app)
@@ -105,7 +104,6 @@ func TestComponentMaster_Member2Bytes_Bytes2Member_Roundtrip(t *testing.T) {
 	original := &cproto.Member{
 		NodeID:   "node-1",
 		NodeType: "game",
-		Address:  "127.0.0.1:10001",
 		Settings: map[string]string{"key": "value"},
 	}
 
@@ -124,9 +122,6 @@ func TestComponentMaster_Member2Bytes_Bytes2Member_Roundtrip(t *testing.T) {
 	}
 	if restored.NodeType != original.NodeType {
 		t.Fatalf("NodeType mismatch: expected %s, got %s", original.NodeType, restored.NodeType)
-	}
-	if restored.Address != original.Address {
-		t.Fatalf("Address mismatch: expected %s, got %s", original.Address, restored.Address)
 	}
 	if restored.Settings["key"] != "value" {
 		t.Fatalf("Settings mismatch: expected 'value', got '%s'", restored.Settings["key"])
@@ -360,17 +355,17 @@ func TestComponentMaster_UpdateSetting_SelfMissing(t *testing.T) {
 // update_request replaces the member and refreshes the master's heartbeat timestamp.
 func TestComponentMaster_UpdateRequest_RefreshesLastAt(t *testing.T) {
 	m := newTestMaster("master-1", "master-1")
-	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old"})
+	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "old"}})
 	m.lastAtMap.Store("worker-1", int64(1))
 
-	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "new"})
+	updateData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "new"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
 	m.handleMessage(newActionMsg(actionUpdateRequest, updateData))
 
 	member, found := m.GetMember("worker-1")
-	if !found || member.GetAddress() != "new" {
+	if !found || member.GetSettings()["state"] != "new" {
 		t.Fatal("member update was not applied")
 	}
 
@@ -425,11 +420,11 @@ func TestComponentMaster_RegisterHardening(t *testing.T) {
 		t.Fatal("worker register must not overwrite the master member")
 	}
 
-	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	m.AddMember(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "old"}})
 	notified := 0
 	m.OnUpdateMember(func(cfacade.IMember) { notified++ })
 
-	sameData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "old", Settings: map[string]string{}})
+	sameData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "old"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
@@ -438,7 +433,7 @@ func TestComponentMaster_RegisterHardening(t *testing.T) {
 		t.Fatalf("unchanged register should not notify updates, got %d", notified)
 	}
 
-	changedData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Address: "new", Settings: map[string]string{}})
+	changedData, err := m.member2Bytes(&cproto.Member{NodeID: "worker-1", NodeType: "game", Settings: map[string]string{"state": "new"}})
 	if err != nil {
 		t.Fatalf("member2Bytes failed: %v", err)
 	}
@@ -446,7 +441,7 @@ func TestComponentMaster_RegisterHardening(t *testing.T) {
 	if notified != 1 {
 		t.Fatalf("changed register should notify once, got %d", notified)
 	}
-	if member, ok := m.GetMember("worker-1"); !ok || member.GetAddress() != "new" {
+	if member, ok := m.GetMember("worker-1"); !ok || member.GetSettings()["state"] != "new" {
 		t.Fatal("changed member was not applied")
 	}
 }

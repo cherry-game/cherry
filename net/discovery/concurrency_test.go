@@ -32,8 +32,8 @@ func TestComponentDefault_GetMember_ReturnsStoredMember(t *testing.T) {
 // UpdateMember replaces the stored member instead of keeping the old pointer.
 func TestComponentDefault_UpdateMember_ReplacesStored(t *testing.T) {
 	d := &ComponentDefault{}
-	d.AddMember(&cproto.Member{NodeID: "node-1", Address: "old"})
-	if !d.UpdateMember(&cproto.Member{NodeID: "node-1", Address: "new"}) {
+	d.AddMember(&cproto.Member{NodeID: "node-1", NodeType: "game", Settings: map[string]string{"state": "old"}})
+	if !d.UpdateMember(&cproto.Member{NodeID: "node-1", NodeType: "game", Settings: map[string]string{"state": "new"}}) {
 		t.Fatal("existing member should be updated")
 	}
 
@@ -41,8 +41,8 @@ func TestComponentDefault_UpdateMember_ReplacesStored(t *testing.T) {
 	if !ok {
 		t.Fatal("member not found")
 	}
-	if member.GetAddress() != "new" {
-		t.Fatalf("expected replaced address 'new', got '%s'", member.GetAddress())
+	if member.GetSettings()["state"] != "new" {
+		t.Fatalf("expected replaced state 'new', got '%s'", member.GetSettings()["state"])
 	}
 }
 
@@ -64,7 +64,7 @@ func TestComponentDefault_ListenerRegistrationConcurrentWithAdd(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
-			d.AddMember(newTestMember("node-1", "game", "127.0.0.1:10001"))
+			d.AddMember(newTestMember("node-1", "game"))
 		}
 	}()
 

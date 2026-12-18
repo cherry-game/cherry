@@ -26,7 +26,6 @@ func (x *Member) Clone() *Member {
 	clone := &Member{
 		NodeID:           x.NodeID,
 		NodeType:         x.NodeType,
-		Address:          x.Address,
 		HeartbeatTimeout: x.HeartbeatTimeout,
 		Settings:         make(map[string]string, len(x.Settings)),
 	}

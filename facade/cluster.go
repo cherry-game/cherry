@@ -44,7 +44,6 @@ type (
 	IMember interface {
 		GetNodeID() string              // unique node identifier
 		GetNodeType() string            // node type (e.g. "game", "gate", "map")
-		GetAddress() string             // RPC address for cross-node communication
 		GetSettings() map[string]string // arbitrary key-value metadata for this node
 	}
 

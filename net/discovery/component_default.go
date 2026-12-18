@@ -15,10 +15,9 @@ import (
 
 // Config keys used to parse node information from the profile file.
 const (
-	ConfigKeyNode       = "node"
-	ConfigKeyNodeID     = "node_id"
-	ConfigKeyRPCAddress = "rpc_address"
-	ConfigKeySettings   = "__settings__"
+	ConfigKeyNode     = "node"
+	ConfigKeyNodeID   = "node_id"
+	ConfigKeySettings = "__settings__"
 )
 
 // ComponentDefault is a file-based discovery implementation for development/testing.
@@ -63,7 +62,7 @@ func (n *ComponentDefault) Mode() string {
 }
 
 // loadConfig parses the "node" section of the profile file and populates memberMap.
-// Each node entry must have: node_id, rpc_address, and optional __settings__.
+// Each node entry must have: node_id, and optional __settings__.
 // Duplicate nodeIDs or empty nodeIDs within a node type will skip that entry.
 //
 // It is called from Init on the main goroutine, before background goroutines
@@ -94,7 +93,6 @@ func (n *ComponentDefault) loadConfig() {
 			member := &cproto.Member{
 				NodeID:   nodeID,
 				NodeType: nodeType,
-				Address:  item.Get(ConfigKeyRPCAddress).ToString(),
 				Settings: make(map[string]string),
 			}
 

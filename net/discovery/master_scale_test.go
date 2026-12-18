@@ -86,7 +86,6 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 		m.handleMessage(masterRegisterMsg(t, m, &cproto.Member{
 			NodeID:           nodeID,
 			NodeType:         "game",
-			Address:          "127.0.0.1:10000",
 			HeartbeatTimeout: 3000,
 			Settings:         map[string]string{},
 		}))
@@ -125,7 +124,6 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	updateData, err := m.member2Bytes(&cproto.Member{
 		NodeID:           "client-0000",
 		NodeType:         "game",
-		Address:          "127.0.0.1:20000",
 		HeartbeatTimeout: 3000,
 		Settings:         map[string]string{"region": "eu"},
 	})
@@ -136,7 +134,7 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	m.handleMessage(newActionMsg(actionUpdateRequest, updateData))
 
 	member, ok := m.GetMember("client-0000")
-	if !ok || member.GetAddress() != "127.0.0.1:20000" || member.GetSettings()["region"] != "eu" {
+	if !ok || member.GetSettings()["region"] != "eu" {
 		t.Fatal("update_request did not update the member")
 	}
 	if ts, ok := m.lastAtMap.Load("client-0000"); !ok {
