@@ -256,6 +256,12 @@ func TestShortFunctionName(t *testing.T) {
 		{"github.com/cherry-game/cherry/net/actor.(*System).callWaitSameNode", "callWaitSameNode"},
 		{"github.com/cherry-game/cherry/logger.init.func1", "func1"},
 		{"noDot", "noDot"},
+		{"nodes/map/internal/db.loadTable[github.com/cherry-game/cherry/facade.Table]", "loadTable"},
+		{"main.loadTable[...]", "loadTable"},
+		{"main.loadTable[go.shape.struct { Name string }]", "loadTable"},
+		{"github.com/cherry-game/cherry.(*Repo[go.shape.string]).Save", "Save"},
+		{"main.loadTable[...].func1", "func1"},
+		{"main.loadTable[map[string][]int]", "loadTable"},
 	}
 	for _, tt := range tests {
 		if got := shortFunctionName(tt.in); got != tt.want {

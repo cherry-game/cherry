@@ -38,16 +38,53 @@ func (c trimFunctionNameCore) Write(ent zapcore.Entry, fields []zapcore.Field) e
 
 // shortFunctionName keeps only the final symbol segment of a runtime function
 // name: "github.com/cherry-game/cherry.(*Application).Startup" becomes
-// "Startup". Closures yield their final segment too (e.g. "func1"), which is
-// intentionally short at the cost of context.
+// "Startup". Generic instantiations carry a "[...]" type argument suffix
+// (e.g. "pkg.loadTable[github.com/foo/dbFacade.Table]"), so dots inside
+// bracketed sections must not be treated as the symbol separator. The result
+// is a substring of name, so no allocation is performed. Closures yield their
+// final segment too (e.g. "func1"), which is intentionally short at the cost
+// of context.
 func shortFunctionName(name string) string {
 	if name == "" {
 		return ""
 	}
 
-	if index := strings.LastIndexByte(name, '.'); index >= 0 && index < len(name)-1 {
-		return name[index+1:]
+	// Fast path: no generic type argument, the last dot is the separator.
+	if strings.IndexByte(name, '[') < 0 {
+		if index := strings.LastIndexByte(name, '.'); index >= 0 && index < len(name)-1 {
+			return name[index+1:]
+		}
+		return name
 	}
 
-	return name
+	var (
+		lastDot = -1
+		depth   int
+	)
+	for i := 0; i < len(name); i++ {
+		switch name[i] {
+		case '[':
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		case '.':
+			if depth == 0 {
+				lastDot = i
+			}
+		}
+	}
+
+	if lastDot < 0 || lastDot >= len(name)-1 {
+		return name
+	}
+
+	seg := name[lastDot+1:]
+	// The final segment may still end with a "[...]" type argument suffix,
+	// e.g. "pkg.loadTable[...]".
+	if bracket := strings.IndexByte(seg, '['); bracket >= 0 {
+		seg = seg[:bracket]
+	}
+	return seg
 }
