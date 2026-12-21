@@ -1,9 +1,13 @@
 package cherryDiscovery
 
 import (
+	"testing"
+	"time"
+
 	"google.golang.org/protobuf/proto"
 
 	cfacade "github.com/cherry-game/cherry/facade"
+	cnats "github.com/cherry-game/cherry/net/nats"
 )
 
 // mockSerializer implements cfacade.ISerializer using protobuf marshal/unmarshal.
@@ -45,3 +49,52 @@ func (a *mockApp) Cluster() cfacade.ICluster         { return nil }
 func (a *mockApp) ActorSystem() cfacade.IActorSystem { return nil }
 func (a *mockApp) Address() string                   { return "" }
 func (a *mockApp) Enabled() bool                     { return true }
+
+// newTestComponentMaster creates a ComponentMaster with a mock app pre-configured
+// for testing. The mock provides a protobuf serializer and basic node identity.
+// publisher is left nil so tests that trigger publish (e.g. UpdateSetting) hit
+// publishOn's nil-publisher guard instead of panicking.
+func newTestComponentMaster(nodeID, serverID string) *ComponentMaster {
+	m := &ComponentMaster{
+		componentMasterBase: componentMasterBase{
+			serverID: serverID,
+			connect:  cnats.NewConnect("test"),
+		},
+	}
+	app := &mockApp{
+		nodeID:   nodeID,
+		nodeType: "game",
+		serial:   mockSerializer{},
+	}
+	m.Set(app)
+	if m.isServer() {
+		s := &componentMasterServer{componentMasterBase: &m.componentMasterBase}
+		s.initHandlers()
+		m.server = s
+	} else {
+		c := &componentMasterClient{componentMasterBase: &m.componentMasterBase, removalGrace: 3 * time.Second}
+		// Tests use this helper as a registered client state for handler actions.
+		c.registered.Store(true)
+		c.initHandlers()
+		m.client = c
+	}
+	return m
+}
+
+// asServer returns the server role of m, failing the test for non-server nodes.
+func asServer(t *testing.T, m *ComponentMaster) *componentMasterServer {
+	t.Helper()
+	if m.server == nil {
+		t.Fatal("expected server role")
+	}
+	return m.server
+}
+
+// asClient returns the client role of m, failing the test for non-client nodes.
+func asClient(t *testing.T, m *ComponentMaster) *componentMasterClient {
+	t.Helper()
+	if m.client == nil {
+		t.Fatal("expected client role")
+	}
+	return m.client
+}

@@ -2,12 +2,14 @@ package cherry
 
 import (
 	ccode "github.com/cherry-game/cherry/code"
+	ctime "github.com/cherry-game/cherry/extend/time"
+	cfacade "github.com/cherry-game/cherry/facade"
+	cactor "github.com/cherry-game/cherry/net/actor"
+	cserializer "github.com/cherry-game/cherry/net/serializer"
+	cprofile "github.com/cherry-game/cherry/profile"
 	"sync"
 	"testing"
 	"time"
-
-	cfacade "github.com/cherry-game/cherry/facade"
-	cactor "github.com/cherry-game/cherry/net/actor"
 )
 
 type orderComponent struct {
@@ -567,5 +569,606 @@ func TestStartup_CustomInitCreateActorStartsWithTimeWheel(t *testing.T) {
 	case <-actorStopped:
 	case <-time.After(shutdownTestTimeout):
 		t.Fatal("actor OnStop was not called")
+	}
+}
+
+type registerExtraComponent struct {
+	cfacade.Component
+	name          string
+	initCalled    bool
+	runningCalled bool
+}
+
+func (p *registerExtraComponent) Name() string { return p.name }
+func (p *registerExtraComponent) Init()        { p.initCalled = true }
+func (p *registerExtraComponent) OnRunning()   { p.runningCalled = true }
+
+type registerDuringInitComponent struct {
+	cfacade.Component
+	name      string
+	extra     cfacade.IComponent
+	runningCh chan struct{}
+}
+
+func (p *registerDuringInitComponent) Name() string { return p.name }
+
+func (p *registerDuringInitComponent) Init() {
+	p.App().Register(p.extra)
+}
+
+func (p *registerDuringInitComponent) OnRunning() {
+	close(p.runningCh)
+}
+
+// TestRegisterRejectedAfterStartupBegins verifies that components registered
+// once Startup has begun (e.g. during Init) are rejected instead of joining
+// with a partial lifecycle.
+func TestRegisterRejectedAfterStartupBegins(t *testing.T) {
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
+
+	extra := &registerExtraComponent{name: "extra"}
+	comp := &registerDuringInitComponent{
+		name:      "comp",
+		extra:     extra,
+		runningCh: make(chan struct{}),
+	}
+	app.Register(comp)
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	select {
+	case <-comp.runningCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnRunning was not called")
+	}
+
+	app.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Startup did not return after Shutdown")
+	}
+
+	if app.Find(extra.Name()) != nil {
+		t.Fatal("component registered during Init should be rejected")
+	}
+	if extra.initCalled || extra.runningCalled {
+		t.Fatal("late-registered component must not run lifecycle hooks")
+	}
+
+	app.Register(&registerExtraComponent{name: "after"})
+	if app.Find("after") != nil {
+		t.Fatal("component registered after Startup should be rejected")
+	}
+
+	if app.Remove("comp") != nil {
+		t.Fatal("component removed after Startup should be rejected")
+	}
+	if app.Find("comp") == nil {
+		t.Fatal("component should remain registered after rejected Remove")
+	}
+
+	app.OnShutdown(func() {})
+	if len(app.onShutdownFn) != 0 {
+		t.Fatal("OnShutdown called after Startup should be rejected")
+	}
+
+	app.OnStartup(func() {})
+	if len(app.onStartupFn) != 0 {
+		t.Fatal("OnStartup called after Startup should be rejected")
+	}
+
+	builder.SetCluster(&testClusterComponent{})
+	if builder.cluster != nil {
+		t.Fatal("SetCluster after Startup should be rejected")
+	}
+	builder.SetNetParser(&testNetParser{})
+	if builder.netParser != nil {
+		t.Fatal("SetNetParser after Startup should be rejected")
+	}
+}
+
+// testNode is a minimal cfacade.INode for application lifecycle tests.
+type testNode struct{}
+
+func (testNode) NodeID() string                { return "test-node" }
+func (testNode) NodeType() string              { return "game" }
+func (testNode) Address() string               { return "" }
+func (testNode) Settings() cfacade.ProfileJSON { return nil }
+func (testNode) Enabled() bool                 { return true }
+
+// newTestBuilder builds an AppBuilder with a minimal Application, bypassing
+// NewApp's profile-backed logger setup.
+func newTestBuilder(mode NodeMode) *AppBuilder {
+	builder := &AppBuilder{}
+	builder.Application.INode = testNode{}
+	builder.Application.serializer = cserializer.NewProtobuf()
+	builder.Application.nodeMode = mode
+	builder.Application.startTime = ctime.Now()
+	builder.Application.dieChan = make(chan bool)
+	builder.Application.actorSystem = cactor.NewSystem()
+	return builder
+}
+
+// recorderComponent records lifecycle events for OnRunning tests.
+type recorderComponent struct {
+	cfacade.Component
+	name    string
+	mu      *sync.Mutex
+	events  *[]string
+	running *bool
+	sig     chan struct{}
+}
+
+func (c *recorderComponent) Name() string {
+	return c.name
+}
+
+func (c *recorderComponent) Init() {
+	c.record("init")
+}
+
+func (c *recorderComponent) OnAfterInit() {
+	c.record("after-init")
+}
+
+func (c *recorderComponent) OnRunning() {
+	c.record("running")
+	c.mu.Lock()
+	*c.running = c.App().Running()
+	c.mu.Unlock()
+	c.sig <- struct{}{}
+}
+
+func (c *recorderComponent) record(stage string) {
+	c.mu.Lock()
+	*c.events = append(*c.events, c.name+":"+stage)
+	c.mu.Unlock()
+}
+
+// TestOnRunning_AfterRunningInOrder verifies that OnRunning runs after all
+// Init/OnAfterInit hooks, is invoked in registration order, and observes a
+// running application.
+func TestOnRunning_AfterRunningInOrder(t *testing.T) {
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
+
+	var mu sync.Mutex
+	var events []string
+	running := false
+	sig := make(chan struct{}, 2)
+
+	app.Register(
+		&recorderComponent{name: "c1", mu: &mu, events: &events, running: &running, sig: sig},
+		&recorderComponent{name: "c2", mu: &mu, events: &events, running: &running, sig: sig},
+	)
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-sig:
+		case <-time.After(2 * time.Second):
+			t.Fatal("OnRunning was not called")
+		}
+	}
+
+	app.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Startup did not return after Shutdown")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	expected := []string{
+		"c1:init", "c2:init",
+		"c1:after-init", "c2:after-init",
+		"c1:running", "c2:running",
+	}
+	if len(events) != len(expected) {
+		t.Fatalf("unexpected lifecycle events: %v", events)
+	}
+	for i := range expected {
+		if events[i] != expected[i] {
+			t.Fatalf("unexpected lifecycle event at %d: expected %q, got %q", i, expected[i], events[i])
+		}
+	}
+
+	if !running {
+		t.Fatal("OnRunning observed a non-running application")
+	}
+}
+
+const shutdownTestTimeout = 5 * time.Second
+
+// shutdownTestNode is a minimal cfacade.INode with valid settings for NewAppNode.
+type shutdownTestNode struct{}
+
+func (shutdownTestNode) NodeID() string   { return "shutdown-test-node" }
+func (shutdownTestNode) NodeType() string { return "game" }
+func (shutdownTestNode) Address() string  { return "" }
+func (shutdownTestNode) Settings() cfacade.ProfileJSON {
+	return cprofile.Wrap(map[string]any{})
+}
+func (shutdownTestNode) Enabled() bool { return true }
+
+type shutdownSignalComponent struct {
+	cfacade.Component
+	runningCh chan struct{}
+}
+
+func (p *shutdownSignalComponent) Name() string { return "shutdown_signal" }
+
+func (p *shutdownSignalComponent) OnRunning() {
+	close(p.runningCh)
+}
+
+// TestShutdown_RepeatedSequentialCallsIgnored verifies the first Shutdown
+// closes dieChan and later sequential Shutdown calls return promptly without
+// panicking or re-closing the channel.
+func TestShutdown_RepeatedSequentialCallsIgnored(t *testing.T) {
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
+
+	// Repeated sequential calls must not block or panic.
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 10; i++ {
+			app.Shutdown()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("repeated Shutdown calls blocked")
+	}
+
+	if got := app.state.Load(); got != appStateStopping {
+		t.Fatalf("state after Shutdown = %d, want %d", got, appStateStopping)
+	}
+	if app.Running() {
+		t.Fatal("Running() should be false after Shutdown")
+	}
+
+	// The signalling channel must be closed after Shutdown.
+	select {
+	case _, ok := <-app.DieChan():
+		if ok {
+			t.Fatal("DieChan received a value instead of being closed")
+		}
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("DieChan was not closed after Shutdown")
+	}
+
+	// Another sequential call after dieChan is closed must stay a no-op.
+	noopDone := make(chan struct{})
+	go func() {
+		app.Shutdown()
+		close(noopDone)
+	}()
+	select {
+	case <-noopDone:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Shutdown after closing dieChan blocked")
+	}
+}
+
+// TestDieChan_MultipleReceiversWokenOnShutdown verifies closing dieChan wakes
+// every waiter and that repeated receives return immediately.
+func TestDieChan_MultipleReceiversWokenOnShutdown(t *testing.T) {
+	builder := newTestBuilder(Standalone)
+	app := &builder.Application
+
+	const waiters = 8
+	var wg sync.WaitGroup
+	wg.Add(waiters)
+	started := make(chan struct{}, waiters)
+	for i := 0; i < waiters; i++ {
+		go func() {
+			defer wg.Done()
+			started <- struct{}{}
+			select {
+			case _, ok := <-app.DieChan():
+				if ok {
+					t.Errorf("DieChan received a value instead of being closed")
+				}
+			case <-time.After(shutdownTestTimeout):
+				t.Errorf("waiter was not woken by Shutdown")
+			}
+		}()
+	}
+	for i := 0; i < waiters; i++ {
+		<-started
+	}
+
+	app.Shutdown()
+
+	allDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(allDone)
+	}()
+	select {
+	case <-allDone:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("not all DieChan waiters were woken")
+	}
+
+	// Subsequent receives on the closed channel must return immediately.
+	for i := 0; i < 3; i++ {
+		select {
+		case _, ok := <-app.DieChan():
+			if ok {
+				t.Fatal("DieChan received a value on closed channel")
+			}
+		default:
+			t.Fatal("receive on closed DieChan blocked")
+		}
+	}
+}
+
+// TestStartup_ExitsOnShutdown verifies Startup blocks until Shutdown and then
+// returns cleanly.
+func TestStartup_ExitsOnShutdown(t *testing.T) {
+	builder := ConfigureNode(shutdownTestNode{}, false, Standalone)
+	app := &builder.Application
+	comp := &shutdownSignalComponent{runningCh: make(chan struct{})}
+	builder.Register(comp)
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	select {
+	case <-comp.runningCh:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("OnRunning was not called")
+	}
+
+	if !app.Running() {
+		t.Fatal("application should be running after OnRunning")
+	}
+
+	app.Shutdown()
+
+	select {
+	case <-done:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Startup did not return after Shutdown")
+	}
+
+	if app.Running() {
+		t.Fatal("application should not be running after Startup returns")
+	}
+	if got := app.state.Load(); got != appStateStopped {
+		t.Fatalf("state after Startup returned = %d, want %d", got, appStateStopped)
+	}
+
+	// Shutdown after Startup has returned must not block either.
+	shutdownDone := make(chan struct{})
+	go func() {
+		app.Shutdown()
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Shutdown after Startup returned blocked")
+	}
+}
+
+// TestStartup_ExitsWhenShutdownBeforeStartup verifies a pre-closed dieChan
+// lets Startup pass the wait immediately instead of blocking forever.
+func TestStartup_ExitsWhenShutdownBeforeStartup(t *testing.T) {
+	builder := ConfigureNode(shutdownTestNode{}, false, Standalone)
+	app := &builder.Application
+	app.Shutdown()
+
+	if got := app.state.Load(); got != appStateStopping {
+		t.Fatalf("state after Shutdown = %d, want %d", got, appStateStopping)
+	}
+	if app.Running() {
+		t.Fatal("Running() should be false while stopping")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Startup did not return when dieChan was already closed")
+	}
+
+	if got := app.state.Load(); got != appStateStopping {
+		t.Fatalf("state after Startup returned = %d, want %d", got, appStateStopping)
+	}
+	if app.Running() {
+		t.Fatal("Running() should be false after Startup returns early")
+	}
+	select {
+	case _, ok := <-app.DieChan():
+		if ok {
+			t.Fatal("DieChan received a value instead of being closed")
+		}
+	default:
+		t.Fatal("DieChan should already be closed")
+	}
+}
+
+type shutdownBlockingOnRunningComponent struct {
+	cfacade.Component
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *shutdownBlockingOnRunningComponent) Name() string { return "shutdown_blocking_on_running" }
+
+func (p *shutdownBlockingOnRunningComponent) OnRunning() {
+	close(p.entered)
+	<-p.release
+}
+
+// TestShutdown_StateTransitions verifies the single-enum lifecycle transitions:
+// Shutdown moves a running application to appStateStopping immediately, Startup
+// converges it to appStateStopped, and later Shutdown calls remain safe.
+func TestShutdown_StateTransitions(t *testing.T) {
+	builder := ConfigureNode(shutdownTestNode{}, false, Standalone)
+	app := &builder.Application
+	comp := &shutdownBlockingOnRunningComponent{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	builder.Register(comp)
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	select {
+	case <-comp.entered:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("OnRunning was not called")
+	}
+
+	if !app.Running() {
+		t.Fatal("application should be running once OnRunning is entered")
+	}
+
+	app.Shutdown()
+
+	if got := app.state.Load(); got != appStateStopping {
+		t.Fatalf("state after Shutdown = %d, want %d", got, appStateStopping)
+	}
+	if app.Running() {
+		t.Fatal("Running() should be false while stopping")
+	}
+
+	close(comp.release)
+
+	select {
+	case <-done:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Startup did not return after Shutdown")
+	}
+
+	if got := app.state.Load(); got != appStateStopped {
+		t.Fatalf("state after Startup returned = %d, want %d", got, appStateStopped)
+	}
+	if app.Running() {
+		t.Fatal("Running() should be false after stopped")
+	}
+
+	// Shutdown after stopped must return promptly without panicking or blocking.
+	extraDone := make(chan struct{})
+	go func() {
+		app.Shutdown()
+		close(extraDone)
+	}()
+	select {
+	case <-extraDone:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("Shutdown after stopped blocked")
+	}
+}
+
+type panicInitComponent struct {
+	cfacade.Component
+}
+
+func (p *panicInitComponent) Name() string { return "panic_init" }
+
+func (p *panicInitComponent) Init() {
+	panic("init boom")
+}
+
+// TestStartup_InitPanicPropagates verifies component Init panics propagate
+// out of Startup instead of being recovered and swallowed.
+func TestStartup_InitPanicPropagates(t *testing.T) {
+	builder := ConfigureNode(shutdownTestNode{}, false, Standalone)
+	builder.Register(&panicInitComponent{})
+
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("Startup did not panic when component Init panicked")
+		}
+		if got, ok := r.(string); !ok || got != "init boom" {
+			t.Fatalf("unexpected panic value: %v", r)
+		}
+	}()
+
+	builder.Startup()
+}
+
+// TestStartupSecondCallIgnored verifies a second Startup call returns quickly
+// without blocking, panicking, or changing the running state.
+func TestStartupSecondCallIgnored(t *testing.T) {
+	builder := ConfigureNode(shutdownTestNode{}, false, Standalone)
+	app := &builder.Application
+	comp := &shutdownSignalComponent{runningCh: make(chan struct{})}
+	builder.Register(comp)
+
+	done := make(chan struct{})
+	go func() {
+		builder.Startup()
+		close(done)
+	}()
+
+	select {
+	case <-comp.runningCh:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("OnRunning was not called")
+	}
+
+	if !app.Running() {
+		t.Fatal("application should be running after first Startup")
+	}
+
+	secondDone := make(chan struct{})
+	go func() {
+		app.Startup()
+		close(secondDone)
+	}()
+	select {
+	case <-secondDone:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("second Startup call blocked")
+	}
+
+	if got := app.state.Load(); got != appStateRunning || !app.Running() {
+		t.Fatalf("second Startup changed state: got %d, want %d", got, appStateRunning)
+	}
+
+	app.Shutdown()
+
+	select {
+	case <-done:
+	case <-time.After(shutdownTestTimeout):
+		t.Fatal("first Startup did not return after Shutdown")
+	}
+
+	if got := app.state.Load(); got != appStateStopped {
+		t.Fatalf("state after Startup returned = %d, want %d", got, appStateStopped)
 	}
 }

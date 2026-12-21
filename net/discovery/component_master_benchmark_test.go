@@ -61,13 +61,13 @@ func masterNodeIDMsg(t *testing.T, m *ComponentMaster, action, nodeID string) *n
 	return newActionMsg(action, data)
 }
 
-// TestComponentMaster_Handles1000Clients simulates one master serving 1000
+// TestComponentMaster_Handles1000Clients simulates one server serving 1000
 // discovery workers: register, heartbeat, settings update, check_timeout and
 // unregister, verifying the authoritative member table stays correct.
 func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	const clients = 1000
 
-	m := newTestMaster("master-1", "master-1")
+	m := newTestComponentMaster("master-1", "master-1")
 	m.eventSubject = "cherry.node.discovery.master-1.event"
 	m.requestSubject = "cherry.node.discovery.master-1.request"
 	rec := &publishRecorder{eventSubject: m.eventSubject}
@@ -83,7 +83,7 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	start := time.Now()
 	for i := 0; i < clients; i++ {
 		nodeID := fmt.Sprintf("client-%04d", i)
-		m.handleMessage(masterRegisterMsg(t, m, &cproto.Member{
+		asServer(t, m).handleMessage(masterRegisterMsg(t, m, &cproto.Member{
 			NodeID:           nodeID,
 			NodeType:         "game",
 			HeartbeatTimeout: 3000,
@@ -102,20 +102,20 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 		t.Fatalf("register replies = %d, want %d", rec.registerReplies, clients)
 	}
 
-	// All 1000 clients send heartbeats; master refreshes their timestamps.
+	// All 1000 clients send heartbeats; server refreshes their timestamps.
 	for i := 0; i < clients; i++ {
 		nodeID := fmt.Sprintf("client-%04d", i)
-		m.handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, nodeID))
+		asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, nodeID))
 	}
 
 	// Fresh heartbeats must not be evicted by a timeout scan.
-	m.handleMessage(newActionMsg(actionCheckTimeout, nil))
+	asServer(t, m).handleMessage(newActionMsg(actionCheckTimeout, nil))
 	if got := len(m.Map()); got != clients+1 {
 		t.Fatalf("member count after fresh check_timeout = %d, want %d", got, clients+1)
 	}
 
 	// Unknown heartbeat asks only that node to re-register.
-	m.handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, "unknown-node"))
+	asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, "unknown-node"))
 	if rec.registerReq != 1 {
 		t.Fatalf("register_required broadcasts = %d, want 1", rec.registerReq)
 	}
@@ -130,14 +130,14 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("member2Bytes failed: err = %v", err)
 	}
-	m.lastAtMap.Store("client-0000", int64(1))
-	m.handleMessage(newActionMsg(actionUpdateRequest, updateData))
+	asServer(t, m).lastAtMap.Store("client-0000", int64(1))
+	asServer(t, m).handleMessage(newActionMsg(actionUpdateRequest, updateData))
 
 	member, ok := m.GetMember("client-0000")
 	if !ok || member.GetSettings()["region"] != "eu" {
 		t.Fatal("update_request did not update the member")
 	}
-	if ts, ok := m.lastAtMap.Load("client-0000"); !ok {
+	if ts, ok := asServer(t, m).lastAtMap.Load("client-0000"); !ok {
 		t.Fatal("update_request did not refresh lastAtMap")
 	} else if v, ok := ts.(int64); !ok || v <= 1 {
 		t.Fatalf("lastAtMap not refreshed: %v", ts)
@@ -147,7 +147,7 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	}
 
 	// Unregister removes the member and broadcasts remove.
-	m.handleMessage(masterNodeIDMsg(t, m, actionUnregisterRequest, "client-0001"))
+	asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionUnregisterRequest, "client-0001"))
 	if _, ok := m.GetMember("client-0001"); ok {
 		t.Fatal("unregister_request did not remove the member")
 	}
@@ -156,8 +156,8 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	}
 
 	// Expired heartbeat is evicted by check_timeout.
-	m.lastAtMap.Store("client-0002", time.Now().UnixMilli()-10000)
-	m.handleMessage(newActionMsg(actionCheckTimeout, nil))
+	asServer(t, m).lastAtMap.Store("client-0002", time.Now().UnixMilli()-10000)
+	asServer(t, m).handleMessage(newActionMsg(actionCheckTimeout, nil))
 	if _, ok := m.GetMember("client-0002"); ok {
 		t.Fatal("timed out client was not evicted")
 	}
@@ -167,7 +167,7 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 		t.Fatalf("final member count = %d, want %d", got, wantMembers)
 	}
 	if rec.wrongSubjects != 0 {
-		t.Fatalf("master published %d messages on non-event subjects", rec.wrongSubjects)
+		t.Fatalf("server published %d messages on non-event subjects", rec.wrongSubjects)
 	}
 
 	t.Logf("1000 clients: register elapsed = %v, total publishes = %d", registerElapsed, rec.total)

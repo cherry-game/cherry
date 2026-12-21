@@ -67,7 +67,7 @@ cherry.Configure("etc/profile/dev.json", "game-1", true, cherry.Cluster).
 生命周期保证：
 
 ```
-Register → Set → Init → OnAfterInit → (运行中) → OnBeforeStop → OnStop
+Register → Set → Init → OnAfterInit → OnStartup → OnRunning（运行中）→ OnBeforeStop → OnStop
 ```
 
 业务组件按注册顺序停止；框架内置组件（connectors、ActorSystem、discovery、cluster）由框架按固定顺序手工驱动。通过 `SIGINT` / `SIGQUIT` / `SIGTERM` 信号触发优雅关闭。

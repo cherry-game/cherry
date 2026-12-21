@@ -8,13 +8,15 @@ import (
 func TestClusterRequestError_AsAndUnwrap(t *testing.T) {
 	cause := errors.New("nats down")
 	var err error = &ClusterRequestError{
-		NodeID:   "node-1",
-		NodeType: "game",
-		Subject:  "subject-1",
-		Source:   "src.actor",
-		Target:   "dst.actor",
-		FuncName: "ping",
-		Err:      cause,
+		clusterContext: clusterContext{
+			NodeID:   "node-1",
+			NodeType: "game",
+			Subject:  "subject-1",
+			Source:   "src.actor",
+			Target:   "dst.actor",
+			FuncName: "ping",
+			Err:      cause,
+		},
 	}
 
 	var reqErr *ClusterRequestError
@@ -29,7 +31,7 @@ func TestClusterRequestError_AsAndUnwrap(t *testing.T) {
 		t.Fatal("errors.Is should match wrapped cause")
 	}
 
-	wrapped := &ClusterMarshalError{NodeID: "node-1", Err: cause}
+	wrapped := &ClusterMarshalError{clusterContext: clusterContext{NodeID: "node-1", Err: cause}}
 	if !errors.Is(wrapped, cause) {
 		t.Fatal("errors.Is should match wrapped cause")
 	}
@@ -43,8 +45,8 @@ func TestClusterTypedErrors(t *testing.T) {
 		{name: "node not found", err: &ClusterNodeNotFoundError{NodeID: "node-1"}},
 		{name: "node type nil", err: &ClusterNodeTypeIsNilError{}},
 		{name: "node type not found", err: &ClusterNodeTypeNotFoundError{NodeType: "game"}},
-		{name: "publish", err: &ClusterPublishError{NodeID: "node-1", Err: errors.New("publish")}},
-		{name: "unmarshal", err: &ClusterUnmarshalError{NodeID: "node-1", Err: errors.New("unmarshal")}},
+		{name: "publish", err: &ClusterPublishError{clusterContext: clusterContext{NodeID: "node-1", Err: errors.New("publish")}}},
+		{name: "unmarshal", err: &ClusterUnmarshalError{clusterContext: clusterContext{NodeID: "node-1", Err: errors.New("unmarshal")}}},
 	}
 
 	for _, tt := range tests {

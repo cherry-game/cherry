@@ -1,6 +1,7 @@
 package simple
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -279,7 +280,8 @@ func (a *Agent) closeClean() {
 	// remove from sidAgentMap and uidSIDMap
 	a.Unbind()
 
-	if err := a.conn.Close(); err != nil {
+	// Close() usually closes the connection first, so net.ErrClosed is expected.
+	if err := a.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		clog.Debugf("[sid = %s,uid = %d] Agent connect closed. [error = %s]",
 			a.SID(), a.UID(), err)
 	}

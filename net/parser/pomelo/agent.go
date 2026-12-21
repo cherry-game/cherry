@@ -1,6 +1,7 @@
 package pomelo
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -331,7 +332,8 @@ func (a *Agent) Close() {
 }
 
 // closeClean tears down the agent: runs onClose callbacks, unbinds,
-// closes the connection, and logs.
+// closes the connection, and logs. Close() usually closes the connection
+// first, so net.ErrClosed here is expected and not logged as an error.
 func (a *Agent) closeClean() {
 	for _, fn := range a.onCloseFunc {
 		cutils.Try(func() { fn(a) }, func(errString string) {
@@ -345,6 +347,9 @@ func (a *Agent) closeClean() {
 	a.Unbind()
 
 	closeErr := a.conn.Close()
+	if errors.Is(closeErr, net.ErrClosed) {
+		closeErr = nil
+	}
 	if clog.PrintLevel(zapcore.InfoLevel) {
 		clog.Infof("[sid = %s,uid = %d] Agent closed. [count = %d, ip = %s, error = %v]",
 			a.SID(), a.UID(), Count(), a.RemoteAddr(), closeErr)

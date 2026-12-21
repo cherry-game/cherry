@@ -51,17 +51,18 @@ func (e *NATSSubscribeError) Unwrap() error {
 	return e.Err
 }
 
-// NATSPublishError reports a failed NATS publish. The underlying error is
-// reachable through Unwrap/errors.Is/errors.As.
-type NATSPublishError struct {
+// natsRequestContext holds the shared context of NATS publish/request errors.
+// It is embedded so fields stay directly accessible (e.g. e.Name, e.Err)
+// while formatting and Unwrap are shared.
+type natsRequestContext struct {
 	Name    string
 	Subject string
 	ReqID   string
 	Err     error
 }
 
-func (e *NATSPublishError) Error() string {
-	return fmt.Sprintf("NATS publish failed. [name = %s, subject = %s, reqID = %s, err = %v]",
+func (e *natsRequestContext) format() string {
+	return fmt.Sprintf("name = %s, subject = %s, reqID = %s, err = %v",
 		e.Name,
 		e.Subject,
 		e.ReqID,
@@ -69,30 +70,28 @@ func (e *NATSPublishError) Error() string {
 	)
 }
 
-func (e *NATSPublishError) Unwrap() error {
+func (e *natsRequestContext) Unwrap() error {
 	return e.Err
+}
+
+// NATSPublishError reports a failed NATS publish. The underlying error is
+// reachable through Unwrap/errors.Is/errors.As.
+type NATSPublishError struct {
+	natsRequestContext
+}
+
+func (e *NATSPublishError) Error() string {
+	return fmt.Sprintf("NATS publish failed. [%s]", e.format())
 }
 
 // NATSRequestError reports a failed NATS request. The underlying error is
 // reachable through Unwrap/errors.Is/errors.As.
 type NATSRequestError struct {
-	Name    string
-	Subject string
-	ReqID   string
-	Err     error
+	natsRequestContext
 }
 
 func (e *NATSRequestError) Error() string {
-	return fmt.Sprintf("NATS request failed. [name = %s, subject = %s, reqID = %s, err = %v]",
-		e.Name,
-		e.Subject,
-		e.ReqID,
-		e.Err,
-	)
-}
-
-func (e *NATSRequestError) Unwrap() error {
-	return e.Err
+	return fmt.Sprintf("NATS request failed. [%s]", e.format())
 }
 
 // NATSRequestTimeoutError reports a synchronous NATS request timeout.
@@ -127,12 +126,12 @@ func NewNATSSubscribeError(name, subject, queue string, err error) error {
 
 // NewNATSPublishError creates a NATSPublishError.
 func NewNATSPublishError(name, subject, reqID string, err error) error {
-	return &NATSPublishError{Name: name, Subject: subject, ReqID: reqID, Err: err}
+	return &NATSPublishError{natsRequestContext{Name: name, Subject: subject, ReqID: reqID, Err: err}}
 }
 
 // NewNATSRequestError creates a NATSRequestError.
 func NewNATSRequestError(name, subject, reqID string, err error) error {
-	return &NATSRequestError{Name: name, Subject: subject, ReqID: reqID, Err: err}
+	return &NATSRequestError{natsRequestContext{Name: name, Subject: subject, ReqID: reqID, Err: err}}
 }
 
 // NewNATSRequestTimeoutError creates a NATSRequestTimeoutError.

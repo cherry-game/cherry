@@ -7,14 +7,14 @@
 ```
 IDiscovery (业务接口)
 ├── ComponentDefault (基类)     — 成员存储 + listener 通知
-│   ├── ComponentMaster (nats)  — NATS 主从模式
+│   ├── ComponentMaster (nats)  — NATS 服务端/客户端发现
 │   └── Component (etcd)        — etcd 分布式模式 (独立仓库)
 ```
 
 | 模式 | Mode 值 | 适用场景 |
 |------|---------|---------|
 | `default` | 读取 profile 配置 | 单进程开发/测试 |
-| `nats` | NATS 主从发现 | 小规模多节点；单 master，无选举/故障转移 |
+| `nats` | NATS 服务端/客户端发现 | 小规模多节点；单 server，无选举/故障转移 |
 | `etcd` | etcd lease + watch | 需要分布式一致性/较大规模，依赖 etcd |
 
 > `etcd` 组件不在本仓库注册（`discovery.go` 只注册 `default` 和 `nats`）。使用前需在业务代码中导入外部实现包，由该包自行注册；否则配置 `"mode": "etcd"` 会在取组件时直接 Fatal。
@@ -58,27 +58,9 @@ import cherryDiscovery "github.com/cherry-game/cherry/net/discovery"
 
 ### nats 模式（生产环境）
 
-**启动 master 节点：**
+**启动 server 节点：**
 
-master 负责接收注册、心跳检测、广播成员变更。
-
-```json
-{
-    "cluster": {
-        "discovery": {
-            "mode": "nats"
-        },
-        "nats": {
-            "prefix": "node",
-            "master_node_id": "master-1"
-        }
-    }
-}
-```
-
-**启动 worker 节点：**
-
-worker 向 master 注册并定期发送心跳。
+server 负责接收注册、心跳检测、广播成员变更。
 
 ```json
 {
@@ -94,47 +76,64 @@ worker 向 master 注册并定期发送心跳。
 }
 ```
 
-`master_node_id` 必须与运行 master 的节点 `node_id` 一致。
+**启动 client 节点：**
+
+client 向 server 注册并定期发送心跳。
+
+```json
+{
+    "cluster": {
+        "discovery": {
+            "mode": "nats"
+        },
+        "nats": {
+            "prefix": "node",
+            "master_node_id": "master-1"
+        }
+    }
+}
+```
+
+`master_node_id` 必须与运行 server 的节点 `node_id` 一致。
 
 ## NATS 协议流程
 
 ```
-1. 先启动 master 节点
+1. 先启动 server 节点
 2. Subject 分成两个子 subject：
-   - cherry.<prefix>.discovery.<masterID>.event   （所有节点订阅：master 广播/定向回复）
-   - cherry.<prefix>.discovery.<masterID>.request （仅 master 订阅：worker 请求/心跳 + master check_timeout）
-   master 使用通配符 cherry.<prefix>.discovery.<masterID>.> 一次性订阅两个子 subject，
-   保证所有动作由同一个订阅回调串行处理
-3. Worker 发 register → master 更新成员表、广播 add、定向回复 register_reply（完整成员列表快照）
-4. Worker 收到 register_reply 并应用快照后进入心跳循环；未注册前忽略广播
-5. Worker 设置变更 → 发 update_request → master 应用后广播 update
-6. Worker 定期心跳 (1s) → master 心跳超时 (3s) → check_timeout 扫描移除 + 广播 remove
-7. Worker 退出 → 发 unregister_request → master 移除 + 广播 remove
+   - cherry.<prefix>.discovery.<serverID>.event   （所有节点订阅：server 广播/定向回复）
+   - cherry.<prefix>.discovery.<serverID>.request （仅 server 订阅：client 请求/心跳 + server check_timeout）
+   server 仅订阅 .request，client 仅订阅 .event，保证所有动作由同一个订阅回调串行处理
+3. Client 发 register → server 更新成员表、广播 add、定向回复 register_reply（完整成员列表快照）
+4. Client 收到 register_reply 并应用快照后进入心跳循环；未注册前忽略广播
+5. Client 设置变更 → 发 update_request → server 应用后广播 update
+6. Client 定期心跳 (1s) → server 心跳超时 (3s) → check_timeout 扫描移除 + 广播 remove
+7. Client 退出 → 发 unregister_request → server 移除 + 广播 remove
 ```
 
 > 设计前提：NATS 稳定、客户端连接不中断。NATS core 为 at-most-once，断线/重连期间的事件不会重放；对一致性要求更高时请使用 etcd 模式。
 >
-> master 是成员表的唯一写者；worker 的成员变更都先发给 master，由 master 串行处理并广播。worker 启动后会持续重试注册直到收到 register_reply 快照才进入心跳；注册失败/回包丢失会按请求超时重试。master 重启后，worker 的心跳会触发 register_required，worker 自动重新注册并全量替换本地成员表。
+> server 是成员表的唯一写者；client 的成员变更都先发给 server，由 server 串行处理并广播。client 启动后会持续重试注册直到收到 register_reply 快照才进入心跳；注册失败/回包丢失会按请求超时重试。server 重启后，client 的心跳会触发 register_required，client 自动重新注册并全量替换本地成员表。
 
-NATS subject：`cherry.<prefix>.discovery.<masterID>.event` / `.request`
+NATS subject：`cherry.<prefix>.discovery.<serverID>.event` / `.request`
 
-- `.event`：所有节点订阅，承载 master 的广播（add/update/remove）和定向消息（register_reply/register_required）
-- `.request`：仅 master 订阅，承载 worker 的请求（register/update_request/unregister_request/heartbeat）以及 master 内部的 check_timeout；worker 之间不会收到彼此的心跳/请求
+- `.event`：所有节点订阅，承载 server 的广播（add/update/remove）和定向消息（register_reply/register_required）
+- `.request`：仅 server 订阅，承载 client 的请求（register/update_request/unregister_request/heartbeat）以及 server 内部的 check_timeout；client 之间不会收到彼此的心跳/请求
 - Header `action`：动作类型
 - Header `target_node_id`：可选，仅目标节点处理该消息（用于 `register_reply`、`register_required`）
 
 | action | Subject | 方向 | 说明 |
 |--------|---------|------|------|
-| register | request | Worker→Master | 注册请求，携带自身 Member 数据 |
-| register_reply | event | Master→目标 Worker | 完整成员列表快照（定向） |
-| register_required | event | Master→目标 Worker | 通知未知节点重新注册（定向） |
-| heartbeat | request | Worker→Master | 心跳，Master 更新 lastAtMap（心跳时间） |
-| update_request | request | Worker→Master | Settings 变更请求 |
-| unregister_request | request | Worker→Master | 下线注销请求 |
-| add | event | Master→Worker | 成员新增/注册信息变更广播 |
-| update | event | Master→Worker | 成员 Settings 变更广播 |
-| remove | event | Master→Worker | 成员移除广播 |
-| check_timeout | request | Master 内部 | master 每秒发布一次，由同一订阅回调串行执行超时扫描 |
+| register | request | Client→Server | 注册请求，携带自身 Member 数据 |
+| register_reply | event | Server→目标 Client | 完整成员列表快照（定向） |
+| register_required | event | Server→目标 Client | 通知未知节点重新注册（定向） |
+| heartbeat | request | Client→Server | 心跳，Server 更新 lastAtMap（心跳时间） |
+| update_request | request | Client→Server | Settings 变更请求 |
+| unregister_request | request | Client→Server | 下线注销请求 |
+| add | event | Server→Client | 成员新增/注册信息变更广播 |
+| update | event | Server→Client | 成员 Settings 变更广播 |
+| remove | event | Server→Client | 成员移除广播 |
+| check_timeout | request | Server 内部 | server 每秒发布一次，由同一订阅回调串行执行超时扫描 |
 
 ## 业务层 API (IDiscovery)
 
@@ -211,7 +210,7 @@ func (m *MyDiscovery) UpdateSetting(key, value string) {
     if !ok {
         return
     }
-    // 再把最新成员信息通过传输层发送给 master（或广播）。
+    // 再把最新成员信息通过传输层发送给 server（或广播）。
 }
 ```
 
@@ -238,14 +237,14 @@ func init() {
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | prefix | string | "node" | NATS subject 前缀 |
-| master_node_id | string | - | master 节点 ID（必须与运行的 master 节点 node_id 一致） |
+| master_node_id | string | - | server 节点 ID（必须与运行的 server 节点 node_id 一致） |
 
 ### 节点 settings（node.__settings__，nats 模式）
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| cluster_heartbeat_interval | int（秒） | 1 | worker 心跳间隔；当 `interval × 2 >= timeout` 时会自动下调到 `timeout / 3`（最小 1 秒） |
-| cluster_heartbeat_timeout | int（秒） | 3 | master 判定节点超时的时长 |
+| cluster_heartbeat_interval | int（秒） | 1 | client 心跳间隔；当 `interval × 2 >= timeout` 时会自动下调到 `timeout / 3`（最小 1 秒） |
+| cluster_heartbeat_timeout | int（秒） | 3 | server 判定节点超时的时长 |
 
 ### cluster.etcd (etcd 模式，独立仓库)
 

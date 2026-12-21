@@ -77,11 +77,11 @@ func PrintLevel() string {
 // Env, Debug, PrintLevel, and GetConfig.
 func Init(filePath, nodeID string) (cfacade.INode, error) {
 	if filePath == "" {
-		return nil, cerror.Errorf("File path is empty.")
+		return nil, cerror.Error("File path is empty.")
 	}
 
 	if nodeID == "" {
-		return nil, cerror.Errorf("NodeID is empty.")
+		return nil, cerror.Error("NodeID is empty.")
 	}
 
 	judgePath, ok := cfile.JudgeFile(filePath)

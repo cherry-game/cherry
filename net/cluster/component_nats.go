@@ -43,8 +43,7 @@ type (
 )
 
 func New() *Component {
-	return &Component{
-		messageCodec: ccodec.NewProtobufCodec(),
+	p := &Component{
 		natsSubjects: natsSubjects{
 			localSubjectFormat:      "cherry-%s.local.%s.%s",
 			remoteSubjectFormat:     "cherry-%s.remote.%s.%s",
@@ -52,6 +51,9 @@ func New() *Component {
 			replySubjectFormat:      "cherry-%s.reply.%s.%s",
 		},
 	}
+	p.SetMessageCodec(ccodec.NewProtobufCodec())
+
+	return p
 }
 
 func (*Component) Name() string {
@@ -63,6 +65,10 @@ func (*Component) Mode() string {
 }
 
 func (p *Component) Init() {
+	if p.messageCodec == nil {
+		panic("Cluster message codec is nil, call SetMessageCodec before Init.")
+	}
+
 	p.loadNatsConfig()
 
 	p.localProcess()
@@ -189,8 +195,9 @@ func (p *Component) remoteTypeProcess() {
 	}
 }
 
-// SetMessageCodec replaces the codec used to encode/decode cluster messages.
-// It must be called before Init; a nil codec is ignored.
+// SetMessageCodec sets the codec used to encode/decode cluster messages.
+// New() sets ProtobufCodec by default; call this before Init to replace it.
+// A nil codec is ignored.
 func (p *Component) SetMessageCodec(codec cfacade.IMessageCodec) {
 	if codec != nil {
 		p.messageCodec = codec
@@ -198,9 +205,6 @@ func (p *Component) SetMessageCodec(codec cfacade.IMessageCodec) {
 }
 
 func (p *Component) getMessageCodec() cfacade.IMessageCodec {
-	if p.messageCodec == nil {
-		return ccodec.NewProtobufCodec()
-	}
 	return p.messageCodec
 }
 

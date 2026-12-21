@@ -73,7 +73,7 @@ OnRunning: 遍历 startupComponents
 - `onStartupFn` 在 `OnAfterInit()` 之后、`running=1` 之前按注册顺序执行；前端 `netParser.Load()` 就是由 `AppBuilder` 以回调形式注册到这里，`Application` 不再包含 netParser 业务逻辑（未经 Builder 直接使用 `Application` 时，可自行 `OnStartup` 注册）。
 - `OnRunning()` 在 `running=1` 之后调用；应保持非阻塞，用它启动心跳/后台循环（discovery 的 ticker 就在这里启动）。
 - 前端节点在 AppBuilder 流程中必须有 `netParser`，否则 `onStartupFn` 执行时 panic。
-- nats 模式下 worker 在 `running=1` 之后才会注册，`Init` / `OnAfterInit` 中的跨节点 RPC 通常找不到其他节点；file 模式的成员表虽然在 `Init` 就绪，也不建议依赖启动期调用（目标节点可能尚未启动）。
+- nats 模式下 client 在 `running=1` 之后才会注册，`Init` / `OnAfterInit` 中的跨节点 RPC 通常找不到其他节点；file 模式的成员表虽然在 `Init` 就绪，也不建议依赖启动期调用（目标节点可能尚未启动）。
 - `Startup()` 不再吞掉启动期 panic：组件 `Init` / `OnAfterInit` / `OnRunning` panic 会按 Go 默认行为向上抛出（带完整堆栈）；`defer clog.Flush()` 仍在退出前执行。
 
 ### 2.4 Actor 的创建时机
@@ -96,21 +96,21 @@ OnRunning: 遍历 startupComponents
 - 没有后台注册/心跳；成员表在 `Init` 完成时就绪。
 
 **nats 模式（小规模集群）**
-- 定位：单 master 的主从发现，适合小规模集群；master 是单点，没有选举/故障转移。
+- 定位：单 server 的 server/client 发现，适合小规模集群；server 是单点，没有选举/故障转移。
 - 前提：NATS 稳定、客户端连接不中断；NATS core 为 at-most-once，断线/重连期间的事件不会重放。
-- worker 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿到完整成员表；优雅下线仍会先广播 remove。运行期丢失的 remove 事件（NATS at-most-once）不会重放。
+- client 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿到完整成员表；优雅下线仍会先广播 remove。运行期丢失的 remove 事件（NATS at-most-once）不会重放。
 - `Init()`：加载 `cluster.nats` 配置、建立两个 NATS 连接、订阅 reply subject，并把 self 加入本地成员表。
-- master：`Init()` 中订阅 register / heartbeat；`OnRunning()` 中启动 `heartbeatCheck`。
-- worker：`Init()` 中订阅；`OnRunning()` 中启动 `clientTicker`，ticker 不再轮询 `Running()`。
-- 心跳间隔可配（`cluster_heartbeat_interval`，默认 1s），master 超时默认 3s（`cluster_heartbeat_timeout`）。
-- master 的心跳时间保存在进程内 `lastAtMap`，不在成员对象里（`Member` 不再有 `LastAt`）。
+- server：`Init()` 中订阅 `.request`（register / update_request / unregister_request / heartbeat / check_timeout）；`OnRunning()` 中启动 `heartbeatCheck`。
+- client：`Init()` 中订阅 `.event`；`OnRunning()` 中启动 `clientTicker`，ticker 不再轮询 `Running()`。
+- 心跳间隔可配（`cluster_heartbeat_interval`，默认 1s），server 超时默认 3s（`cluster_heartbeat_timeout`）。
+- server 的心跳时间保存在进程内 `lastAtMap`，不在成员对象里（`Member` 不再有 `LastAt`）。
 
 **etcd 模式**
 - 独立模块 `components/etcd`，不会自动注册；业务必须在 `Application.Startup()` 之前手动：
   ```go
   cherryDiscovery.Register(cherryETCD.New())
   ```
-- profile 的 `cluster.discovery.mode = etcd` 才会被选中；它和内置的 nats master 是二选一。
+- profile 的 `cluster.discovery.mode = etcd` 才会被选中；它和内置的 nats server 是二选一。
 - `Init()` 构建 etcd 客户端；`OnRunning()` 启动 `runLoop`，之后建立 session（lease + put + watch），不再轮询 `Running()`。
 
 **Standalone**
@@ -157,9 +157,9 @@ AliasID() → OnInit() → [消息/事件/定时器循环] → OnStop()
 ### 3.2 跨节点通信
 
 - Actor 的远程调用经 `Cluster` 路由，目标地址由 `Discovery` 成员表决定。
-- nats 模式下，成员可见性发生在节点注册之后（worker 在 `Running` 后由 ticker 注册；master 在收到注册后加入成员表）。
+- nats 模式下，成员可见性发生在节点注册之后（client 在 `Running` 后由 ticker 注册；server 在收到注册后加入成员表）。
 - 因此：nats 模式的 `Init` / `OnAfterInit` 中不要做跨节点 RPC；需要“启动后跨节点”的动作应放在 `Running` 之后（例如异步等待/重试）。file 模式虽然 `Init` 已加载成员，也建议等目标节点就绪后再调用。
-- nats worker 在找不到 master 时不会注册，成员表只有自己；依赖其他节点的逻辑需要处理这种情况。
+- nats client 在找不到 server 时不会注册，成员表只有自己；依赖其他节点的逻辑需要处理这种情况。
 
 ### 3.3 组件运行期数据的并发契约
 
@@ -185,14 +185,14 @@ AliasID() → OnInit() → [消息/事件/定时器循环] → OnStop()
 内置组件与业务组件的阶段顺序由 `AppBuilder` 编排，业务组件列表只有 `customComponents`：
 
 ```text
-启动：cluster → discovery → actorSystem → 业务组件 → connectors
+启动：cluster → discovery → 业务组件 → actorSystem → connectors
 OnAfterInit：cluster → discovery → 业务组件 → actorSystem → connectors
 OnBeforeStop：connectors → actorSystem → 业务组件正序 → discovery → cluster
 OnStop：connectors → actorSystem → 业务组件正序 → discovery → cluster
 ```
 
 - connectors 最先停止，前端先停止接入，确保关停期间不再有新用户在线。
-- nats worker 的 discovery 在 `OnStop` 中先广播 `remove` 并 flush，再关闭连接；崩溃节点仍由 master 心跳超时移除。
+- nats client 的 discovery 在 `OnStop` 中先广播 `remove` 并 flush，再关闭连接；崩溃节点仍由 server 心跳超时移除。
 - actorSystem.OnStop 会停止时间轮、Exit 所有 Actor 并等待它们退出；它在 connectors 之后、业务组件之前停止。
 
 ### 4.2 关闭期说明
@@ -206,7 +206,7 @@ OnStop：connectors → actorSystem → 业务组件正序 → discovery → clu
 1. **Component 只做进程生命周期**：装配、初始化、启停编排；不要把它当运行期通信总线或业务状态容器。
 2. **Actor 拥有运行期状态**：所有可变的、并发访问的业务状态应归 Actor；跨 Actor 共享要显式同步。
 3. **发现/注册就绪是运行期事实，不是组件生命周期钩子**：框架提供进程级的 `OnRunning`（`Running` 置位后调用），但没有“注册完成”钩子（`OnRegistered` / `Joined`）；需要注册完成语义时，仍需自行观察成员表或实现等待逻辑。
-4. **nats 模式下跨节点 RPC 不在 `Init` / `OnAfterInit` 中做**：worker 尚未注册，成员表不完整；file 模式虽在 `Init` 加载成员，也不建议依赖启动期调用（目标节点可能尚未启动）。
+4. **nats 模式下跨节点 RPC 不在 `Init` / `OnAfterInit` 中做**：client 尚未注册，成员表不完整；file 模式虽在 `Init` 加载成员，也不建议依赖启动期调用（目标节点可能尚未启动）。
 5. **单进程 / Standalone**：没有 discovery/cluster；`App().Discovery()` / `App().Cluster()` 为 nil；跨节点能力不可用。
 6. **发现服务是运行期服务**：`App().Discovery()` 与 `App().Cluster()` 暴露的是运行期能力，和组件的生命周期身份是两件事（这也是后续 service/provider 分层要解决的问题）。
 
@@ -218,7 +218,7 @@ OnStop：connectors → actorSystem → 业务组件正序 → discovery → clu
 | 关闭顺序 | 已调整：按 `connectors → actorSystem → 业务组件正序 → discovery → cluster` 停止；connectors、actorSystem 先停，业务组件随后，discovery/cluster 最后，Actor 先退出再释放业务资源 |
 | 组件与服务混用 | `App().Discovery()` / `App().Cluster()` 让运行期服务以组件形式暴露；后续可拆分为 service/provider 层 |
 | 注册完成没有统一信号 | 没有 `Joined()` / 注册事件；业务只能自行观察成员表 |
-| worker 重启的成员同步 | 已修复：worker 启动后先全量注册一次；运行期丢失的 remove 事件仍不会重放（NATS at-most-once） |
+| client 重启的成员同步 | 已修复：client 启动后先全量注册一次；运行期丢失的 remove 事件仍不会重放（NATS at-most-once） |
 | 一次性事件与晚创建 Actor | `PostEvent` 不重放；晚创建的 Actor 需要自行查询状态 |
 | Standalone 判空 | `Discovery()` / `Cluster()` 为 nil，业务需要防御 |
 | etcd 模块 | 需手动 `Register`；无自动注册、无注册完成通知、暂无集成测试 |

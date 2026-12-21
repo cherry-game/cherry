@@ -14,6 +14,15 @@ go test -race ./net/actor/        # recommended for actor concurrency changes
 
 In the f1-game workspace this module is consumed through `go.work` + `replace`; run these commands from this directory when changing the framework itself.
 
+## Test File Naming
+
+Unit test files follow `<source_file>_test.go`. Only performance/concurrency tests get dedicated files:
+
+- Functional tests for a source file all live in `<source_file>_test.go` (`<source_file>` is the tested source file name without `.go`, e.g. `logger_test.go` tests `logger.go`).
+- Concurrency tests go in `<source_file>_concurrent_test.go`; performance/benchmark tests go in `<source_file>_benchmark_test.go`.
+- Do not use names unrelated to the source file (e.g. `handler_test.go`, `concurrency_test.go`, `xxx_close_test.go`).
+- Pure helper/mock/TestMain files (e.g. `mock_test.go`, `main_test.go`) are exempt.
+
 ## Architecture
 
 cherry is a Go game server framework built on the Actor Model. Understand the codebase through 4 execution chains:
@@ -62,7 +71,7 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 - **net/actor/** — execution kernel. `CreateActor()` starts a goroutine; `Call()` / `CallWait()` dispatch locally or via Cluster. Defaults live in `NewSystem()`: `callTimeout=3s`, `arrivalTimeOut=100ms`, `executionTimeout=100ms`. Tune with `NewSystem(opts ...Option)` or `AppBuilder.SetActorOptions(...)` (`WithCallTimeout`, `WithArrivalTimeout`, `WithExecutionTimeout`, `WithTimerTick`, `WithTimerHint`).
 - **net/cluster/** — wraps discovery + NATS for cross-node routing: `PublishLocal`, `PublishRemote`, `PublishRemoteType`, `RequestRemote`, `RequestSync`, `RequestReply`, `RawPublish`, `RawRequest`. Subjects are `cherry-{prefix}.{local|remote|remoteType|reply}.{nodeType}.{nodeID}`; the prefix comes from `cluster.nats.prefix` (default `node`).
 - **net/nats/** — `Connect` wrapper with per-connect state (`waiters`, `subs`, reply subject), reconnect/auth/timeout options and optional stats. `RequestSync()` uses a reply subject per connection, not a global one; disconnect clears all waiters. Pools `nats.Msg` and `time.Timer`.
-- **net/discovery/** — node discovery. `default` reads the profile file; `nats` splits subjects under `cherry.<prefix>.discovery.<masterID>` into `.event` (all nodes subscribe; master broadcasts add/update/remove and targeted register_reply/register_required) and `.request` (master only; worker register/update_request/unregister_request/heartbeat and master check_timeout). The master subscribes to `.>` so all actions are processed serially by one callback; it is the single membership writer. Background goroutines use a cancellable context. `etcd` is a stub pointing to the separate `components/etcd` repository. `ComponentDefault` is a reusable base with `memberMap` and add/update/remove listeners. Stored members are immutable; read APIs return the stored member directly (lock-free, no copy) and callers must treat it as read-only. Writes are serialized by a mutex and replace entries with new immutable copies.
+- **net/discovery/** — node discovery. `default` reads the profile file; `nats` splits subjects under `cherry.<prefix>.discovery.<serverID>` into `.event` (all nodes subscribe; the server broadcasts add/update/remove and targeted register_reply/register_required) and `.request` (server only; client register/update_request/unregister_request/heartbeat and the server-internal check_timeout). Each node subscribes to exactly one subject (clients `.event`, server `.request`), so all actions are processed serially by one callback; the server is the single membership writer. Every message published by the server carries a `server_epoch` header (a boot epoch generated at `init`); when a client observes a new epoch it treats the server as restarted and defers removing snapshot-absent members for `removalGrace` (3× heartbeat interval), unless the member is re-added/updated first. Background goroutines use a cancellable context. `etcd` is a stub pointing to the separate `components/etcd` repository. `ComponentDefault` is a reusable base with `memberMap` and add/update/remove listeners. Stored members are immutable; read APIs return the stored member directly (lock-free, no copy) and callers must treat it as read-only. Writes are serialized by a mutex and replace entries with new immutable copies.
 - **net/parser/** — frontend access layer. Not just codec — it assembles connectors, creates sessions and agent Actors. `pomelo/` and `simple/` implementations.
 - **net/serializer/** — `Protobuf` (Application default) and `JSON`.
 - **profile/** — config loader with package-level global state. `Init` merges include files first, then the main config (main keys win). `GetDuration` is a `(*Config)` method returning a raw `time.Duration`; callers multiply by the intended unit.

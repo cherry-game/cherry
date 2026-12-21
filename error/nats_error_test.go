@@ -8,7 +8,7 @@ import (
 func TestNATSErrors_AsAndUnwrap(t *testing.T) {
 	cause := errors.New("nats failure")
 
-	reqErr := &NATSRequestError{Name: "cluster", Subject: "sub", ReqID: "req-1", Err: cause}
+	reqErr := &NATSRequestError{natsRequestContext{Name: "cluster", Subject: "sub", ReqID: "req-1", Err: cause}}
 	var targetReq *NATSRequestError
 	if !errors.As(error(reqErr), &targetReq) {
 		t.Fatal("errors.As failed for NATSRequestError")
@@ -26,7 +26,7 @@ func TestNATSErrors_AsAndUnwrap(t *testing.T) {
 		t.Fatal("errors.As failed for NATSRequestTimeoutError")
 	}
 
-	pubErr := &NATSPublishError{Name: "cluster", Subject: "sub", ReqID: "req-2", Err: cause}
+	pubErr := &NATSPublishError{natsRequestContext{Name: "cluster", Subject: "sub", ReqID: "req-2", Err: cause}}
 	if !errors.Is(pubErr, cause) {
 		t.Fatal("errors.Is should match wrapped publish cause")
 	}

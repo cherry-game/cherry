@@ -9,7 +9,8 @@ package cherryFacade
 
 type (
 	// IComponent is a named, lifecycle-aware unit registered with the Application.
-	// Components are initialized in registration order and stopped in reverse order.
+	// Hook execution order is composed by the Application: custom components run in
+	// registration order; built-in components are ordered by the AppBuilder.
 	IComponent interface {
 		Name() string      // unique name within the Application
 		App() IApplication // the owning Application

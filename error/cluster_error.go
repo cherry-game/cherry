@@ -39,9 +39,10 @@ func (e *ClusterNodeTypeNotFoundError) Error() string {
 	return fmt.Sprintf("Cluster node type member not found. [nodeType = %s]", e.NodeType)
 }
 
-// ClusterMarshalError reports a failed cluster packet marshal. The underlying
-// error is reachable through Unwrap/errors.Is/errors.As.
-type ClusterMarshalError struct {
+// clusterContext holds the shared context of cluster transport errors. It is
+// embedded in the typed errors below so their fields stay directly accessible
+// (e.g. e.NodeID, e.Err) while formatting and Unwrap are shared.
+type clusterContext struct {
 	NodeID   string
 	NodeType string
 	Subject  string
@@ -51,8 +52,8 @@ type ClusterMarshalError struct {
 	Err      error
 }
 
-func (e *ClusterMarshalError) Error() string {
-	return fmt.Sprintf("Cluster packet marshal failed. [nodeID = %s, nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
+func (e *clusterContext) format() string {
+	return fmt.Sprintf("nodeID = %s, nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v",
 		e.NodeID,
 		e.NodeType,
 		e.Subject,
@@ -63,91 +64,47 @@ func (e *ClusterMarshalError) Error() string {
 	)
 }
 
-func (e *ClusterMarshalError) Unwrap() error {
+func (e *clusterContext) Unwrap() error {
 	return e.Err
+}
+
+// ClusterMarshalError reports a failed cluster packet marshal. The underlying
+// error is reachable through Unwrap/errors.Is/errors.As.
+type ClusterMarshalError struct {
+	clusterContext
+}
+
+func (e *ClusterMarshalError) Error() string {
+	return fmt.Sprintf("Cluster packet marshal failed. [%s]", e.format())
 }
 
 // ClusterUnmarshalError reports a failed cluster packet or response unmarshal.
 type ClusterUnmarshalError struct {
-	NodeID   string
-	NodeType string
-	Subject  string
-	Source   string
-	Target   string
-	FuncName string
-	Err      error
+	clusterContext
 }
 
 func (e *ClusterUnmarshalError) Error() string {
-	return fmt.Sprintf("Cluster unmarshal failed. [nodeID = %s, nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-		e.NodeID,
-		e.NodeType,
-		e.Subject,
-		e.Source,
-		e.Target,
-		e.FuncName,
-		e.Err,
-	)
-}
-
-func (e *ClusterUnmarshalError) Unwrap() error {
-	return e.Err
+	return fmt.Sprintf("Cluster unmarshal failed. [%s]", e.format())
 }
 
 // ClusterPublishError reports a failed cluster publish. The underlying error
 // is reachable through Unwrap/errors.Is/errors.As.
 type ClusterPublishError struct {
-	NodeID   string
-	NodeType string
-	Subject  string
-	Source   string
-	Target   string
-	FuncName string
-	Err      error
+	clusterContext
 }
 
 func (e *ClusterPublishError) Error() string {
-	return fmt.Sprintf("Cluster publish failed. [nodeID = %s, nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-		e.NodeID,
-		e.NodeType,
-		e.Subject,
-		e.Source,
-		e.Target,
-		e.FuncName,
-		e.Err,
-	)
-}
-
-func (e *ClusterPublishError) Unwrap() error {
-	return e.Err
+	return fmt.Sprintf("Cluster publish failed. [%s]", e.format())
 }
 
 // ClusterRequestError reports a failed cluster request. The underlying error
 // (e.g. NATSRequestTimeoutError) is reachable through Unwrap/errors.Is/errors.As.
 type ClusterRequestError struct {
-	NodeID   string
-	NodeType string
-	Subject  string
-	Source   string
-	Target   string
-	FuncName string
-	Err      error
+	clusterContext
 }
 
 func (e *ClusterRequestError) Error() string {
-	return fmt.Sprintf("Cluster request failed. [nodeID = %s, nodeType = %s, subject = %s, source = %s, target = %s, funcName = %s, err = %v]",
-		e.NodeID,
-		e.NodeType,
-		e.Subject,
-		e.Source,
-		e.Target,
-		e.FuncName,
-		e.Err,
-	)
-}
-
-func (e *ClusterRequestError) Unwrap() error {
-	return e.Err
+	return fmt.Sprintf("Cluster request failed. [%s]", e.format())
 }
 
 // NewClusterNodeNotFoundError creates a ClusterNodeNotFoundError.
@@ -167,32 +124,32 @@ func NewClusterNodeTypeNotFoundError(nodeType string) error {
 
 // NewClusterMarshalError creates a ClusterMarshalError.
 func NewClusterMarshalError(nodeID, nodeType, subject, source, target, funcName string, err error) error {
-	return &ClusterMarshalError{
+	return &ClusterMarshalError{clusterContext{
 		NodeID: nodeID, NodeType: nodeType, Subject: subject,
 		Source: source, Target: target, FuncName: funcName, Err: err,
-	}
+	}}
 }
 
 // NewClusterUnmarshalError creates a ClusterUnmarshalError.
 func NewClusterUnmarshalError(nodeID, nodeType, subject, source, target, funcName string, err error) error {
-	return &ClusterUnmarshalError{
+	return &ClusterUnmarshalError{clusterContext{
 		NodeID: nodeID, NodeType: nodeType, Subject: subject,
 		Source: source, Target: target, FuncName: funcName, Err: err,
-	}
+	}}
 }
 
 // NewClusterPublishError creates a ClusterPublishError.
 func NewClusterPublishError(nodeID, nodeType, subject, source, target, funcName string, err error) error {
-	return &ClusterPublishError{
+	return &ClusterPublishError{clusterContext{
 		NodeID: nodeID, NodeType: nodeType, Subject: subject,
 		Source: source, Target: target, FuncName: funcName, Err: err,
-	}
+	}}
 }
 
 // NewClusterRequestError creates a ClusterRequestError.
 func NewClusterRequestError(nodeID, nodeType, subject, source, target, funcName string, err error) error {
-	return &ClusterRequestError{
+	return &ClusterRequestError{clusterContext{
 		NodeID: nodeID, NodeType: nodeType, Subject: subject,
 		Source: source, Target: target, FuncName: funcName, Err: err,
-	}
+	}}
 }

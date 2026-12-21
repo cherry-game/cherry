@@ -90,7 +90,7 @@ type (
 	// be passed by message instead of by pointer. Only the parent may create
 	// its children; a child may not create children of its own.
 	IActorChild interface {
-		Create(id string, handler IActorHandler) (IActor, int32) // create a child Actor on the parent's goroutine; returns cherryCode status code
+		Create(id string, handler IActorHandler) (IActor, int32) // create a child Actor (runs on its own goroutine); returns cherryCode status code
 		Get(id string) (IActor, bool)                            // get a child by ID; nil, false if not found
 		Remove(id string)                                        // remove and stop a child Actor
 		Each(fn func(i IActor))                                  // iterate all children (the callback must not mutate the child set)

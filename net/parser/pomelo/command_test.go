@@ -1,12 +1,11 @@
 package pomelo
 
 import (
+	pmessage "github.com/cherry-game/cherry/net/parser/pomelo/message"
+	ppacket "github.com/cherry-game/cherry/net/parser/pomelo/packet"
 	"reflect"
 	"testing"
 	"time"
-
-	pmessage "github.com/cherry-game/cherry/net/parser/pomelo/message"
-	ppacket "github.com/cherry-game/cherry/net/parser/pomelo/packet"
 )
 
 // Init must fill only missing defaults and never overwrite settings applied before Init.
@@ -85,5 +84,77 @@ func TestCommandInitPreservesCustomSettings(t *testing.T) {
 	cmd.onPacketFuncMap[ppacket.Heartbeat](nil, nil)
 	if !customPacketCalled {
 		t.Fatal("custom packet handler was not preserved")
+	}
+}
+
+func TestHandshakeStateTransitions(t *testing.T) {
+	agent := NewAgent(nil, NewCommand(), closeTestConn{}, "hs-1", "node.hs-1")
+
+	// Handshake before Run (AgentInit) is ignored.
+	HandshakeCommand(agent, nil)
+	if agent.State() != AgentInit {
+		t.Fatalf("state = %d, want AgentInit", agent.State())
+	}
+
+	// Run switches Init -> Started.
+	if !agent.state.CompareAndSwap(AgentInit, AgentStarted) {
+		t.Fatal("failed to switch state to AgentStarted")
+	}
+
+	// Ack before Handshake is rejected.
+	HandshakeACKCommand(agent, nil)
+	if agent.State() != AgentStarted {
+		t.Fatalf("state = %d, want AgentStarted", agent.State())
+	}
+
+	// Handshake: Started -> WaitAck.
+	HandshakeCommand(agent, nil)
+	if agent.State() != AgentWaitAck {
+		t.Fatalf("state = %d, want AgentWaitAck", agent.State())
+	}
+
+	// Ack: WaitAck -> Working.
+	HandshakeACKCommand(agent, nil)
+	if agent.State() != AgentWorking {
+		t.Fatalf("state = %d, want AgentWorking", agent.State())
+	}
+
+	// Repeated Handshake must not rewind Working.
+	HandshakeCommand(agent, nil)
+	if agent.State() != AgentWorking {
+		t.Fatalf("state = %d, want AgentWorking", agent.State())
+	}
+
+	// Closed is terminal: handshake handlers must not override it.
+	agent.state.Store(AgentClosed)
+	HandshakeCommand(agent, nil)
+	HandshakeACKCommand(agent, nil)
+	if agent.State() != AgentClosed {
+		t.Fatalf("state = %d, want AgentClosed", agent.State())
+	}
+}
+
+func TestCommandPacketSizeLimits(t *testing.T) {
+	cmd := NewCommand()
+	cmd.SetReadMaxPacketSize(128)
+	cmd.SetWriteMaxPacketSize(4)
+
+	if cmd.readMaxPacketSize != 128 {
+		t.Fatalf("readMaxPacketSize = %d, want 128", cmd.readMaxPacketSize)
+	}
+	if _, err := cmd.EncodePacket(ppacket.Data, []byte("12345")); err == nil {
+		t.Fatal("expected PacketSizeExceed")
+	}
+	if _, err := cmd.EncodePacket(ppacket.Data, []byte("1234")); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cmd.SetReadMaxPacketSize(0)
+	cmd.SetWriteMaxPacketSize(0)
+	if cmd.readMaxPacketSize != ppacket.DefaultMaxPacketSize {
+		t.Fatalf("readMaxPacketSize = %d, want default", cmd.readMaxPacketSize)
+	}
+	if cmd.writeMaxPacketSize != ppacket.DefaultMaxPacketSize {
+		t.Fatalf("writeMaxPacketSize = %d, want default", cmd.writeMaxPacketSize)
 	}
 }
