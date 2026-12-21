@@ -51,7 +51,9 @@ func (p *Actor) OnInit() {
 	p.Remote().Register(ResponseFuncName, p.response)
 }
 
-// Load starts the parser: creates the agent actor and starts all registered connectors.
+// Load prepares the parser: creates the agent actor and binds the OnConnect
+// callback of every registered connector. Listening starts later from each
+// connector component's OnRunning hook.
 func (p *Actor) Load() {
 	if len(p.connectors) < 1 {
 		panic("Connectors is nil. Please call the AddConnector(...) method add IConnector.")
@@ -64,11 +66,10 @@ func (p *Actor) Load() {
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.defaultOnConnectFunc)
-		connector.Start() // start connector!
 	}
 }
 
-// AddConnector registers a connector that will be started when the parser loads.
+// AddConnector registers a connector whose listening starts on OnRunning.
 func (p *Actor) AddConnector(connector cfacade.IConnector) {
 	p.connectors = append(p.connectors, connector)
 }

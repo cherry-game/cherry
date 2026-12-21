@@ -33,7 +33,9 @@ func (*WSConnector) Name() string {
 	return "websocket_connector"
 }
 
-func (w *WSConnector) OnAfterInit() {
+// OnRunning starts listening when the application reaches running state.
+func (w *WSConnector) OnRunning() {
+	w.Start()
 }
 
 func (w *WSConnector) OnStop() {
@@ -72,8 +74,8 @@ func NewWS(address string, opts ...Option) *WSConnector {
 }
 
 // Start creates the listener and launches the HTTP server, then returns.
-// It is called synchronously by the framework during startup, so the
-// listener is created and closed on the same goroutine.
+// It is called by OnRunning during startup (and may be called directly in
+// tests), so the listener is created and closed on the same goroutine.
 func (w *WSConnector) Start() {
 	if !w.Running() {
 		return

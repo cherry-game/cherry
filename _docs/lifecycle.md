@@ -135,9 +135,9 @@ Application.Startup
   ├─ Init（startupComponents）
   ├─ OnAfterInit（startupComponents）
   │     └─ actorSystem.OnAfterInit：CreateActor → go run() → OnInit（异步）
-  ├─ onStartupFn（前端：netParser.Load 启动 connectors / 装配 Session、Agent Actor）
+  ├─ onStartupFn（前端：netParser.Load 初始化 Command、绑定 connector OnConnect / 装配 Session、Agent Actor）
   ├─ running = 1
-  ├─ OnRunning（startupComponents；启动后台循环）
+  ├─ OnRunning（startupComponents；启动后台循环；connectors 在此阶段 Start 监听）
   └─ 阻塞等待信号 / Shutdown
 ```
 

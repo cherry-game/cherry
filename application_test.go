@@ -261,8 +261,6 @@ func (p *testConnector) OnAfterInit()  { p.record(p.name + ":after-init") }
 func (p *testConnector) OnRunning()    { p.record(p.name + ":running") }
 func (p *testConnector) OnBeforeStop() { p.record(p.name + ":before-stop") }
 func (p *testConnector) OnStop()       { p.record(p.name + ":stop") }
-func (p *testConnector) Start()        {}
-func (p *testConnector) Stop()         {}
 func (p *testConnector) OnConnect(cfacade.OnConnectFunc) {
 }
 

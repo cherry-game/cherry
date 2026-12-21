@@ -37,9 +37,10 @@ func NewGate(app cfacade.IApplication) *Gate {
 	}
 }
 
-// Load initializes the command layer and starts all registered connectors.
-// The command is initialized here so the handshake packet and default packet
-// handlers reflect the final configuration set before Load.
+// Load initializes the command layer and binds the OnConnect callback of every
+// registered connector. Listening starts later, when each connector component's
+// OnRunning hook runs. The command is initialized here so the handshake packet
+// and default packet handlers reflect the final configuration set before Load.
 func (p *Gate) Load() {
 	if p.app != nil && p.app.Running() {
 		clog.Warnf("Gate is already running.")
@@ -66,7 +67,6 @@ func (p *Gate) Load() {
 
 	for _, connector := range p.connectors {
 		connector.OnConnect(p.onConnect)
-		connector.Start()
 	}
 }
 

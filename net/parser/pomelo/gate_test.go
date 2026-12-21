@@ -65,7 +65,7 @@ func (*gateTestConnector) Name() string { return "gate_test_connector" }
 
 func (p *gateTestConnector) Start() { atomic.AddInt32(&p.started, 1) }
 
-func (*gateTestConnector) Stop() {}
+func (p *gateTestConnector) OnRunning() { p.Start() }
 
 func (p *gateTestConnector) OnConnect(fn cfacade.OnConnectFunc) { p.onConnect = fn }
 
@@ -149,11 +149,15 @@ func TestGateDefaultAgentFuncLoads(t *testing.T) {
 
 	gate.Load()
 
-	if atomic.LoadInt32(&connector.started) != 1 {
-		t.Fatalf("connector Start calls = %d, want 1", atomic.LoadInt32(&connector.started))
+	if atomic.LoadInt32(&connector.started) != 0 {
+		t.Fatalf("connector Start calls = %d, want 0 before OnRunning", atomic.LoadInt32(&connector.started))
 	}
 	if connector.onConnect == nil {
 		t.Fatal("connector OnConnect callback was not registered")
+	}
+	connector.OnRunning()
+	if atomic.LoadInt32(&connector.started) != 1 {
+		t.Fatalf("connector Start calls = %d, want 1 after OnRunning", atomic.LoadInt32(&connector.started))
 	}
 
 	agent := NewAgent(gate.app, gate.Command(), &gateTestConn{}, "default-agent", "gate_test.default-agent")
@@ -241,8 +245,15 @@ func TestGateDefaultCommandConfiguredBeforeLoad(t *testing.T) {
 
 	gate.Load()
 
+	if atomic.LoadInt32(&connector.started) != 0 {
+		t.Fatalf("connector Start calls = %d, want 0 before OnRunning", atomic.LoadInt32(&connector.started))
+	}
+	if connector.onConnect == nil {
+		t.Fatal("connector OnConnect callback was not registered")
+	}
+	connector.OnRunning()
 	if atomic.LoadInt32(&connector.started) != 1 {
-		t.Fatalf("connector Start calls = %d, want 1", atomic.LoadInt32(&connector.started))
+		t.Fatalf("connector Start calls = %d, want 1 after OnRunning", atomic.LoadInt32(&connector.started))
 	}
 	assertHandshakeSys(t, decodeHandshake(t, gate.Command()), 30, "custom", "v", dict)
 }
@@ -267,8 +278,15 @@ func TestGateSetCommandCustom(t *testing.T) {
 
 	gate.Load()
 
+	if atomic.LoadInt32(&connector.started) != 0 {
+		t.Fatalf("connector Start calls = %d, want 0 before OnRunning", atomic.LoadInt32(&connector.started))
+	}
+	if connector.onConnect == nil {
+		t.Fatal("connector OnConnect callback was not registered")
+	}
+	connector.OnRunning()
 	if atomic.LoadInt32(&connector.started) != 1 {
-		t.Fatalf("connector Start calls = %d, want 1", atomic.LoadInt32(&connector.started))
+		t.Fatalf("connector Start calls = %d, want 1 after OnRunning", atomic.LoadInt32(&connector.started))
 	}
 	assertHandshakeSys(t, decodeHandshake(t, cmd), 15, "k", "v", dict)
 
@@ -330,11 +348,15 @@ func TestGateZeroValueComposedLoad(t *testing.T) {
 
 	gate.Load()
 
-	if atomic.LoadInt32(&connector.started) != 1 {
-		t.Fatalf("connector Start calls = %d, want 1", atomic.LoadInt32(&connector.started))
+	if atomic.LoadInt32(&connector.started) != 0 {
+		t.Fatalf("connector Start calls = %d, want 0 before OnRunning", atomic.LoadInt32(&connector.started))
 	}
 	if connector.onConnect == nil {
 		t.Fatal("connector OnConnect callback was not registered")
+	}
+	connector.OnRunning()
+	if atomic.LoadInt32(&connector.started) != 1 {
+		t.Fatalf("connector Start calls = %d, want 1 after OnRunning", atomic.LoadInt32(&connector.started))
 	}
 	if len(cmd.handshakeBytes) == 0 {
 		t.Fatal("Load should initialize and encode the handshake")

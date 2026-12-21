@@ -20,7 +20,9 @@ func (*TCPConnector) Name() string {
 	return "tcp_connector"
 }
 
-func (t *TCPConnector) OnAfterInit() {
+// OnRunning starts listening when the application reaches running state.
+func (t *TCPConnector) OnRunning() {
+	t.Start()
 }
 
 func (t *TCPConnector) OnStop() {
@@ -52,8 +54,8 @@ func NewTCP(address string, opts ...Option) *TCPConnector {
 }
 
 // Start creates the listener and launches the accept loop, then returns.
-// It is called synchronously by the framework during startup, so the
-// listener is created and closed on the same goroutine.
+// It is called by OnRunning during startup (and may be called directly in
+// tests), so the listener is created and closed on the same goroutine.
 func (t *TCPConnector) Start() {
 	if !t.Running() {
 		return
