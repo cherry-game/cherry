@@ -6,16 +6,15 @@ package cherryFacade
 
 import "net"
 
-// IConnector manages a network listener, accepting connections on a specific
-// address and protocol. It emits each new connection through OnConnect callbacks,
-// which downstream parsers use to create sessions and agent Actors.
+// IConnector is a component that manages a network listener, accepting
+// connections on a specific address and protocol. It emits each new connection
+// through OnConnect callbacks, which downstream parsers use to create sessions
+// and agent Actors.
 //
-// Typical implementations wrap a TCP or WebSocket listener and handle accept loops
-// internally. Start/Stop are called by the framework during application startup/shutdown.
+// Listening is driven by the component lifecycle: implementations start
+// accepting in OnRunning (non-blocking) and stop the listener in OnStop.
 type IConnector interface {
-	IComponent
-	Start()                     // begin accepting connections
-	Stop()                      // stop the listener and drain pending connections
+	IComponentHandler
 	OnConnect(fn OnConnectFunc) // register a callback invoked for each new connection
 }
 

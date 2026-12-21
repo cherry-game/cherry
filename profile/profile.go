@@ -77,27 +77,27 @@ func PrintLevel() string {
 // Env, Debug, PrintLevel, and GetConfig.
 func Init(filePath, nodeID string) (cfacade.INode, error) {
 	if filePath == "" {
-		return nil, cerror.Error("file path is empty")
+		return nil, cerror.Error("File path is empty.")
 	}
 
 	if nodeID == "" {
-		return nil, cerror.Error("nodeID is empty")
+		return nil, cerror.Error("NodeID is empty.")
 	}
 
 	judgePath, ok := cfile.JudgeFile(filePath)
 	if !ok {
-		return nil, cerror.Errorf("invalid file path: %s", filePath)
+		return nil, cerror.Errorf("Invalid file path: %s", filePath)
 	}
 
 	p, f := filepath.Split(judgePath)
 	jsonConfig, err := LoadFile(p, f)
 	if err != nil || jsonConfig.Any == nil || jsonConfig.LastError() != nil {
-		return nil, cerror.Errorf("failed to load profile file: %v", err)
+		return nil, cerror.Errorf("Failed to load profile file: %v", err)
 	}
 
 	node, err := GetNodeWithConfig(jsonConfig, nodeID)
 	if err != nil {
-		return nil, cerror.Errorf("node config not found in profile file: %v", err)
+		return nil, cerror.Errorf("Node config not found in profile file: %v", err)
 	}
 
 	// init cfg

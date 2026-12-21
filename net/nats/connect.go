@@ -170,7 +170,7 @@ func (p *Connect) SubscribeReply(replySubject string) error {
 	return p.Subscribe(p.reply, func(msg *nats.Msg) {
 		reqID := msg.Header.Get(REQ_ID)
 		if reqID == "" {
-			clog.Infof("header = %v, subject = %v", msg.Header, msg.Subject)
+			clog.Infof("ReqID is nil. header = %v, subject = %v", msg.Header, msg.Subject)
 			return
 		}
 
@@ -185,13 +185,13 @@ func (p *Connect) SubscribeReply(replySubject string) error {
 
 func (p *Connect) Request(subject string, data []byte, tod ...time.Duration) ([]byte, error) {
 	if p.Conn == nil {
-		return nil, fmt.Errorf("nats connection is nil")
+		return nil, cerror.NewNATSConnNilError(p.name, "request", subject, "")
 	}
 
 	timeout := p.Timeout(tod...)
 	natsMsg, err := p.Conn.Request(subject, data, timeout)
 	if err != nil {
-		return nil, err
+		return nil, cerror.NewNATSRequestError(p.name, subject, "", err)
 	}
 
 	return natsMsg.Data, nil
@@ -199,10 +199,10 @@ func (p *Connect) Request(subject string, data []byte, tod ...time.Duration) ([]
 
 func (p *Connect) RequestSync(reqID, subject string, data []byte, tod ...time.Duration) ([]byte, error) {
 	if p.Conn == nil {
-		return nil, fmt.Errorf("nats connection is nil")
+		return nil, cerror.NewNATSConnNilError(p.name, "request_sync", subject, "")
 	}
 	if p.reply == "" {
-		return nil, cerror.Error("reply subject is empty, call SubscribeReply first")
+		return nil, cerror.NewNATSReplySubjectEmptyError(p.name)
 	}
 
 	ch := make(chan *nats.Msg, 1)
@@ -220,7 +220,7 @@ func (p *Connect) RequestSync(reqID, subject string, data []byte, tod ...time.Du
 		if _, existed := p.waiters.LoadAndDelete(reqID); existed {
 			close(ch)
 		}
-		return nil, err
+		return nil, cerror.NewNATSPublishError(p.name, subject, reqID, err)
 	}
 
 	timer := acquireTimer(p.Timeout(tod...))
@@ -229,21 +229,20 @@ func (p *Connect) RequestSync(reqID, subject string, data []byte, tod ...time.Du
 	select {
 	case resp, ok := <-ch:
 		if !ok || resp == nil {
-			return nil, cerror.ClusterRequestTimeout
+			return nil, cerror.NewNATSRequestTimeoutError(p.name, subject, reqID)
 		}
 		return resp.Data, nil
 	case <-timer.C:
 		if _, existed := p.waiters.LoadAndDelete(reqID); existed {
 			close(ch)
 		}
-		clog.Warnf("[RequestSync] timeout. name = %s, reqID = %s", p.name, reqID)
-		return nil, cerror.ClusterRequestTimeout
+		return nil, cerror.NewNATSRequestTimeoutError(p.name, subject, reqID)
 	}
 }
 
 func (p *Connect) RequestReply(reqID, reply string, data []byte) error {
 	if p.Conn == nil {
-		return fmt.Errorf("nats connection is nil")
+		return cerror.NewNATSConnNilError(p.name, "request_reply", reply, "")
 	}
 
 	natsMsg := GetNatsMsg()
@@ -253,17 +252,20 @@ func (p *Connect) RequestReply(reqID, reply string, data []byte) error {
 
 	err := p.Conn.PublishMsg(natsMsg)
 	ReleaseNatsMsg(natsMsg)
-	return err
+	if err != nil {
+		return cerror.NewNATSPublishError(p.name, reply, reqID, err)
+	}
+	return nil
 }
 
 func (p *Connect) Subscribe(subject string, cb nats.MsgHandler) error {
 	if p.Conn == nil {
-		return cerror.Errorf("nats connection is nil. subject = %s", subject)
+		return cerror.NewNATSConnNilError(p.name, "subscribe", subject, "")
 	}
 
 	sub, err := p.Conn.Subscribe(subject, cb)
 	if err != nil {
-		return cerror.Errorf("Subscribe error. subject = %s, error = %v", subject, err)
+		return cerror.NewNATSSubscribeError(p.name, subject, "", err)
 	}
 
 	p.subsMutex.Lock()
@@ -275,12 +277,12 @@ func (p *Connect) Subscribe(subject string, cb nats.MsgHandler) error {
 
 func (p *Connect) QueueSubscribe(subject, queue string, cb nats.MsgHandler) error {
 	if p.Conn == nil {
-		return cerror.Errorf("nats connection is nil. subject = %s,queue = %s", subject, queue)
+		return cerror.NewNATSConnNilError(p.name, "queue_subscribe", subject, queue)
 	}
 
 	sub, err := p.Conn.QueueSubscribe(subject, queue, cb)
 	if err != nil {
-		return cerror.Errorf("QueueSubscribe error. subject = %s,queue = %s, error = %v", subject, queue, err)
+		return cerror.NewNATSSubscribeError(p.name, subject, queue, err)
 	}
 
 	p.subsMutex.Lock()

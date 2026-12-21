@@ -35,10 +35,10 @@ func (p *Packet) SetData(data []byte) {
 
 // String represents the Packet's in text mode.
 func (p *Packet) String() string {
-	return fmt.Sprintf("packet type: %s, length: %d, data: %s", TypeName(p.typ), p.len, string(p.data))
+	return fmt.Sprintf("Packet type: %s, length: %d, data: %s", TypeName(p.typ), p.len, string(p.data))
 }
 
-func Decode(data []byte) ([]*Packet, error) {
+func Decode(data []byte, maxPacketSize int) ([]*Packet, error) {
 	buf := bytes.NewBuffer(data)
 
 	var (
@@ -51,7 +51,7 @@ func Decode(data []byte) ([]*Packet, error) {
 		return nil, err
 	}
 
-	size, typ, err := forward(buf)
+	size, typ, err := forward(buf, maxPacketSize)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func Decode(data []byte) ([]*Packet, error) {
 			break
 		}
 
-		size, typ, err = forward(buf)
+		size, typ, err = forward(buf, maxPacketSize)
 		if err != nil {
 			return nil, err
 		}
@@ -84,12 +84,16 @@ func Decode(data []byte) ([]*Packet, error) {
 // -<type>-|--------<length>--------|-<data>-
 // --------|------------------------|--------
 // 1 byte packet type, 3 bytes packet data length(big end), and data segment
-func Encode(typ byte, data []byte) ([]byte, error) {
+func Encode(typ byte, data []byte, maxPacketSize int) ([]byte, error) {
 	if typ < Handshake || typ > Kick {
 		return nil, cerr.PacketWrongType
 	}
 
-	if len(data) > WriteMaxPacketSize {
+	if maxPacketSize <= 0 {
+		maxPacketSize = DefaultMaxPacketSize
+	}
+
+	if len(data) > maxPacketSize {
 		return nil, cerr.PacketSizeExceed
 	}
 
@@ -101,19 +105,19 @@ func Encode(typ byte, data []byte) ([]byte, error) {
 	// header+body = 4 + len(body)
 	buf := make([]byte, pkg.len+HeadLength)
 
-	//第一个字节存放消息类型
+	// first byte: message type
 	buf[0] = pkg.Type()
 
-	//2~4 字节 存放消息长度
+	// bytes 1..3: message length
 	copy(buf[1:HeadLength], IntToBytes(pkg.len))
 
-	//4字节之后存放的内容是消息体
+	// bytes after the header: message body
 	copy(buf[HeadLength:], data)
 
 	return buf, nil
 }
 
-func Read(conn net.Conn) ([]*Packet, bool, error) {
+func Read(conn net.Conn, maxPacketSize int) ([]*Packet, bool, error) {
 	header, err := io.ReadAll(io.LimitReader(conn, int64(HeadLength)))
 	if err != nil {
 		return nil, true, err
@@ -124,7 +128,7 @@ func Read(conn net.Conn) ([]*Packet, bool, error) {
 		return nil, true, cerr.PacketConnectClosed
 	}
 
-	msgSize, err := ParseHeader(header)
+	msgSize, err := ParseHeader(header, maxPacketSize)
 	if err != nil {
 		return nil, true, err
 	}
@@ -139,7 +143,7 @@ func Read(conn net.Conn) ([]*Packet, bool, error) {
 	}
 
 	header = append(header, msgData...)
-	packets, err := Decode(header)
+	packets, err := Decode(header, maxPacketSize)
 	if err != nil {
 		return nil, false, err
 	}

@@ -14,7 +14,7 @@ type (
 	// Register implementations via cherryDiscovery.Register() to make them available
 	// to the application builder.
 	IDiscoveryComponent interface {
-		IComponent
+		IComponentHandler
 		IDiscovery
 	}
 
@@ -44,7 +44,6 @@ type (
 	IMember interface {
 		GetNodeID() string              // unique node identifier
 		GetNodeType() string            // node type (e.g. "game", "gate", "map")
-		GetAddress() string             // RPC address for cross-node communication
 		GetSettings() map[string]string // arbitrary key-value metadata for this node
 	}
 
@@ -56,7 +55,7 @@ type (
 type (
 	// IClusterComponent combines the component lifecycle with cluster messaging capabilities.
 	IClusterComponent interface {
-		IComponent
+		IComponentHandler
 		ICluster
 	}
 
@@ -66,8 +65,11 @@ type (
 	// avoiding serialization overhead. "Remote" operations serialize the message
 	// and route it through the cluster transport (NATS or similar).
 	//
+	// ICluster is the infrastructure/NATS wrapper: every method returns error.
+	// Actor interface methods map these errors to cherryCode status codes.
+	//
 	// Publish methods are fire-and-forget. RequestRemote sends a message and
-	// waits for a response, returning the raw payload and an error code.
+	// waits for a response, returning the raw payload and an error.
 	ICluster interface {
 		Mode() string // cluster transport mode (e.g. "nats")
 
@@ -85,8 +87,8 @@ type (
 
 		// RequestRemote sends a message to a remote actor and blocks until a response
 		// is received or the optional timeout expires. Returns the response payload
-		// and an error code. If no timeout is specified, a default is used.
-		RequestRemote(nodeID string, msg *Message, timeout ...time.Duration) ([]byte, int32)
+		// and error. If no timeout is specified, a default is used.
+		RequestRemote(nodeID string, msg *Message, timeout ...time.Duration) ([]byte, error)
 
 		// RequestSync sends a request to a raw subject and blocks until a
 		// response is received or the optional timeout expires. A fresh reqID is

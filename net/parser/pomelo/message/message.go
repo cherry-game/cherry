@@ -12,44 +12,40 @@ var (
 	nilMessage = Message{}
 )
 
-// Message represents a unmarshaled message or a message which to be marshaled
-// message协议的主要作用是封装消息头，包括route和消息类型两部分，
-// 不同的消息类型有着不同的消息头，在消息头里面可能要打入message id(即requestID)和route信息。
-// 由于可能会有route压缩，而且对于服务端push的消息，message id为空，对于客户端请求的响应，route为空
-// 消息头分为三部分，flag，message id，route。
-// 如下图所示：
-// flag(1byte) + message id(0~5byte) + route(0~256bytes)
-// flag位是必须的，占用一个byte，它决定了后面的消息类型和内容的格式;
-// message id和route则是可选的。
-// 其中message id采用varints 128变长编码方式，根据值的大小，长度在0～5byte之间。
-// route则根据消息类型以及内容的大小，长度在0～255byte之间。
+// Message represents an unmarshaled message (or one to be marshaled).
+// The message protocol wraps the message header, including route and message type.
+// Different message types have different headers: a header may carry a message id
+// (requestID) and/or route information. Because routes may be compressed, push
+// messages have an empty message id, and responses to client requests have an
+// empty route.
+// The message header has three parts: flag, message id and route:
 //
-// flag占用message头的第一个byte，其内容如下
-// preserved（4bits） + message type(3 bits) + route(1bit)
-// 现在只用到了其中的4个bit，这四个bit包括两部分，占用3个bit的message type字段和占用1个bit的route标识，其中：
-// message type用来标识消息类型,范围为0～7，
+//	flag(1byte) + message id(0~5byte) + route(0~256bytes)
 //
-// 消息类型: 不同类型的消息，对应不同消息头，消息类型通过flag字段的第2-4位来确定，其对应关系以及相应的消息头如下图：
+// The flag byte is mandatory and determines the message type and content format;
+// message id and route are optional. The message id uses varint encoding (0~5
+// bytes). The route is a length-prefixed string (0~255 bytes).
 //
-// 现在消息共有四类，request，notify，response，push，值的范围是0～3。
-// 不同的消息类型有着不同的消息内容，下面会有详细分析。
-// 最后一位的route表示route是否压缩，影响route字段的长度。 这两部分之间相互独立，互不影响。
-// request   ----000-  <message id> <route>
-// notify    ----001-  <route>
-// response  ----010-  <message id>
-// push      ----011-  <route>
+// flag layout:
 //
-// 路由压缩标志
-// 上图是不同的flag标志对应的route字段的内容：
-// flag的最后一位为1时，表示路由压缩，需要通过查询字典来获取route;
-// flag最后一位为0是，后面route则由一个uInt8的byte，用来表示route的字节长度。
-// 之后是通过utf8编码后的route字 符串，其长度就是前面一位byte的uInt8的值，因此route的长度最大支持256B。
+//	preserved(4bits) + message type(3 bits) + route(1bit)
+//
+// message type is in the range 0~7:
+//
+// request  ----000-  <message id> <route>
+// notify   ----001-  <route>
+// response ----010-  <message id>
+// push     ----011-  <route>
+//
+// The last bit indicates whether the route is compressed. When it is 1, the route
+// field is looked up through the dictionary. When it is 0, the route is encoded
+// as a uInt8 length followed by the UTF-8 route string (maximum 256 bytes).
 type Message struct {
-	Type            Type   // message type 4中消息类型
-	ID              uint   // unique id, zero while notify mode 消息id（request response）
-	Route           string // route for locating service 消息路由
-	Data            []byte // payload  消息体的原始数据
-	routeCompressed bool   // is route Compressed 是否启用路由压缩
+	Type            Type   // message type (request/notify/response/push)
+	ID              uint   // unique id, zero in notify mode
+	Route           string // route for locating service
+	Data            []byte // raw payload
+	routeCompressed bool   // whether the route is compressed
 	Error           bool   // response error
 }
 
@@ -58,15 +54,15 @@ func New() Message {
 }
 
 func (t *Message) String() string {
-	return fmt.Sprintf(
-		"Type: %s, ID: %d, Route: %s, RouteCompressed: %t, Data: %v, BodyLength: %d, Error:%v",
+	return fmt.Sprintf("Type: %s, ID: %d, Route: %s, RouteCompressed: %t, Data: %v, BodyLength: %d, Error:%v",
 		t.Type.String(),
 		t.ID,
 		t.Route,
 		t.routeCompressed,
 		t.Data,
 		len(t.Data),
-		t.Error)
+		t.Error,
+	)
 }
 
 // Encode marshals message to binary format. Different message types is corresponding to
@@ -83,7 +79,7 @@ func (t *Message) String() string {
 // The figure above indicates that the bit does not affect the type of message.
 // See ref: https://github.com/lonnng/nano/blob/master/docs/communication_protocol.md
 // See ref: https://github.com/NetEase/pomelo/wiki/%E5%8D%8F%E8%AE%AE%E6%A0%BC%E5%BC%8F
-func Encode(m *Message) ([]byte, error) {
+func Encode(m *Message, codec *Codec) ([]byte, error) {
 	if InvalidType(m.Type) {
 		return nil, cerr.MessageWrongType
 	}
@@ -91,7 +87,7 @@ func Encode(m *Message) ([]byte, error) {
 	buf := make([]byte, 0)
 	flag := byte(m.Type) << 1
 
-	code, compressed := GetCode(m.Route)
+	code, compressed := codec.GetCode(m.Route)
 
 	if compressed {
 		flag |= RouteCompressMask
@@ -128,7 +124,7 @@ func Encode(m *Message) ([]byte, error) {
 		}
 	}
 
-	if IsDataCompression() {
+	if codec.DataCompression() {
 		d, err := ccompress.DeflateData(m.Data)
 		if err != nil {
 			return nil, err
@@ -146,7 +142,7 @@ func Encode(m *Message) ([]byte, error) {
 
 // Decode unmarshal the bytes slice to a message
 // See ref: https://github.com/lonnng/nano/blob/master/docs/communication_protocol.md
-func Decode(data []byte) (Message, error) {
+func Decode(data []byte, codec *Codec) (Message, error) {
 	if len(data) < MsgHeadLength {
 		return nilMessage, cerr.MessageInvalid
 	}
@@ -162,6 +158,7 @@ func Decode(data []byte) (Message, error) {
 
 	if m.Type == Request || m.Type == Response {
 		id := uint(0)
+		terminated := false
 		// little end byte order
 		// WARNING: must can be stored in 64 bits integer
 		// variant length encode
@@ -170,40 +167,46 @@ func Decode(data []byte) (Message, error) {
 			id += uint(b&0x7F) << uint(7*(i-offset))
 			if b < 128 {
 				offset = i + 1
+				terminated = true
 				break
 			}
 		}
+		// truncated varint without a terminating byte
+		if !terminated {
+			return nilMessage, cerr.MessageInvalid
+		}
 		m.ID = id
-	}
-
-	if offset > len(data) {
-		return nilMessage, cerr.MessageInvalid
 	}
 
 	m.Error = flag&ErrorMask == ErrorMask
 
 	if Routable(m.Type) {
 		if flag&RouteCompressMask == 1 {
+			// compressed route: two-byte dictionary code
+			if offset+2 > len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			m.routeCompressed = true
-			code := binary.BigEndian.Uint16(data[offset:(offset + 2)])
-			route, found := GetRoute(code)
+			code := binary.BigEndian.Uint16(data[offset : offset+2])
+			route, found := codec.GetRoute(code)
 			if !found {
 				return nilMessage, cerr.MessageRouteNotFound
 			}
 			m.Route = route
 			offset += 2
-
 		} else {
-			m.routeCompressed = false
+			// uncompressed route: one-byte length followed by route bytes
+			if offset >= len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			rl := data[offset]
 			offset++
+			if offset+int(rl) > len(data) {
+				return nilMessage, cerr.MessageInvalid
+			}
 			m.Route = string(data[offset:(offset + int(rl))])
 			offset += int(rl)
 		}
-	}
-
-	if offset > len(data) {
-		return nilMessage, cerr.MessageInvalid
 	}
 
 	m.Data = data[offset:]

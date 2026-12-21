@@ -25,15 +25,16 @@ type (
 	// Client struct
 	Client struct {
 		options
-		TagName       string         // 客户标识
-		conn          net.Conn       // 连接对象
-		connected     bool           // 是否连接
-		responseMaps  sync.Map       // 响应消息队列 key:ID, value: chan *Message
-		pushBindMaps  sync.Map       // push消息绑定列表 key:route, value:OnMessageFn
-		nextID        uint32         // 消息自增id
-		closeChan     chan struct{}  // 关闭chan
-		actionChan    chan ActionFn  // 动作执行队列
+		TagName       string         // client tag
+		conn          net.Conn       // connection
+		connected     atomic.Bool    // whether connected
+		responseMaps  sync.Map       // pending responses key:ID, value: chan *Message
+		pushBindMaps  sync.Map       // push handlers key:route, value: OnMessageFn
+		nextID        uint32         // auto-increment message id
+		closeChan     chan struct{}  // close signal channel
+		actionChan    chan ActionFn  // deferred action queue
 		handshakeData *HandshakeData // handshake data
+		codec         pomeloMessage.Codec
 		chWrite       chan []byte
 	}
 
@@ -48,8 +49,7 @@ type (
 // to customize the client before connecting.
 func New(opts ...Option) *Client {
 	client := &Client{
-		TagName:   "client",
-		connected: false,
+		TagName: "client",
 		options: options{
 			serializer:     cserializer.NewProtobuf(),
 			heartBeat:      30,
@@ -130,16 +130,18 @@ func (p *Client) ConnectToTCP(addr string, tlsConfig ...*tls.Config) error {
 // Disconnect closes the connection and signals all goroutines to exit.
 // Safe to call multiple times.
 func (p *Client) Disconnect() {
-	for p.connected {
-		p.connected = false
-		close(p.closeChan)
-		err := p.conn.Close()
-		if err != nil {
+	if !p.connected.CompareAndSwap(true, false) {
+		return
+	}
+
+	close(p.closeChan)
+	if p.conn != nil {
+		if err := p.conn.Close(); err != nil {
 			clog.Error(err)
 		}
-
-		clog.Debugf("[%s] is disconnect.", p.TagName)
 	}
+
+	clog.Debugf("[%s] is disconnect.", p.TagName)
 }
 
 // AddAction enqueues a function to be executed in the client's event loop.
@@ -150,17 +152,20 @@ func (p *Client) AddAction(actionFn ActionFn) {
 // Request sends a request to the server and blocks until a response is received
 // or the request timeout is reached.
 func (p *Client) Request(route string, val interface{}) (*pomeloMessage.Message, error) {
-	id, err := p.Send(pomeloMessage.Request, route, val)
-	if err != nil {
-		return nil, err
-	}
-
+	id := p.nextMessageID()
 	reqCtx := NewRequestContext(p.requestTimeout)
+	// Register before sending so a fast response cannot arrive before the
+	// pending entry exists.
 	p.responseMaps.Store(id, &reqCtx)
 
 	defer func() {
 		reqCtx.Close()
 	}()
+
+	if err := p.sendWithID(id, pomeloMessage.Request, route, val); err != nil {
+		p.responseMaps.Delete(id)
+		return nil, err
+	}
 
 	select {
 	case rsp := <-reqCtx.Chan:
@@ -201,7 +206,7 @@ func (p *Client) On(route string, fn OnMessageFn) {
 
 // IsConnected returns whether the client is currently connected.
 func (p *Client) IsConnected() bool {
-	return p.connected
+	return p.connected.Load()
 }
 
 // HandshakeData returns the handshake data received from the server.
@@ -239,7 +244,7 @@ func (p *Client) handleHandshake() error {
 	}
 
 	if p.handshakeData.Sys.Dict != nil {
-		pomeloMessage.SetDictionary(p.handshakeData.Sys.Dict)
+		p.codec.SetDictionary(p.handshakeData.Sys.Dict)
 	}
 
 	if p.handshakeData.Sys.Heartbeat > 1 {
@@ -251,7 +256,7 @@ func (p *Client) handleHandshake() error {
 		return err
 	}
 
-	p.connected = true // is connected
+	p.connected.Store(true) // is connected
 
 	go p.handlePackets()
 	go p.handleData()
@@ -260,7 +265,7 @@ func (p *Client) handleHandshake() error {
 }
 
 func (p *Client) handlePackets() {
-	for p.connected {
+	for p.connected.Load() {
 		packets, err := p.getPackets()
 		if err != nil {
 			clog.Warn(err)
@@ -271,7 +276,7 @@ func (p *Client) handlePackets() {
 			switch pkg.Type() {
 			case pomeloPacket.Data:
 				{
-					m, err := pomeloMessage.Decode(pkg.Data())
+					m, err := p.codec.DecodeMessage(pkg.Data())
 					if err != nil {
 						clog.Warnf("[%s] error decoding msg from sv: %s", p.TagName, string(m.Data))
 						return
@@ -331,20 +336,24 @@ func (p *Client) handleData() {
 func (p *Client) processMessage(msg *pomeloMessage.Message) {
 	defer func() {
 		if r := recover(); r != nil {
-			clog.Errorf("[%s] recover in executor. %s", p.TagName, string(debug.Stack()))
+			clog.Errorf("[%s] Recover in executor. %s", p.TagName, string(debug.Stack()))
 		}
 	}()
 
 	if msg.Type == pomeloMessage.Response {
 		value, found := p.responseMaps.LoadAndDelete(msg.ID)
 		if !found {
-			clog.Warnf("callback not found. [msg = %v]", msg)
+			clog.Warnf("Callback not found. [msg = %v]", msg)
 			return
 		}
 
 		reqCtx, ok := value.(*RequestContext)
 		if ok {
-			reqCtx.Chan <- msg
+			// Chan is buffered (size 1); avoid blocking if the receiver is gone.
+			select {
+			case reqCtx.Chan <- msg:
+			default:
+			}
 		}
 
 		return
@@ -363,9 +372,9 @@ func (p *Client) processMessage(msg *pomeloMessage.Message) {
 }
 
 func (p *Client) getPackets() ([]*pomeloPacket.Packet, error) {
-	packets, isBreak, err := pomeloPacket.Read(p.conn)
+	packets, isBreak, err := pomeloPacket.Read(p.conn, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
-		clog.Errorf("[%s] error decoding packet from server: %s", p.TagName, err.Error())
+		clog.Errorf("[%s] Error decoding packet from server: %s", p.TagName, err.Error())
 	}
 
 	if isBreak {
@@ -378,34 +387,47 @@ func (p *Client) getPackets() ([]*pomeloPacket.Packet, error) {
 // Send encodes and enqueues a message for writing to the server.
 // Returns the auto-incremented message id.
 func (p *Client) Send(msgType pomeloMessage.Type, route string, val interface{}) (uint, error) {
+	id := p.nextMessageID()
+	if err := p.sendWithID(id, msgType, route, val); err != nil {
+		return 0, err
+	}
+
+	return id, nil
+}
+
+func (p *Client) nextMessageID() uint {
+	return uint(atomic.AddUint32(&p.nextID, 1))
+}
+
+func (p *Client) sendWithID(id uint, msgType pomeloMessage.Type, route string, val interface{}) error {
 	data, err := p.serializer.Marshal(val)
 	if err != nil {
-		return 0, cerr.Errorf("serializer error.[route = %s, val =%v]", route, val)
+		return cerr.Errorf("Serializer error. [route = %s, val =%v]", route, val)
 	}
 
 	m := &pomeloMessage.Message{
-		ID:    uint(atomic.AddUint32(&p.nextID, 1)),
+		ID:    id,
 		Type:  msgType,
 		Route: route,
 		Data:  data,
 	}
 
-	encMsg, err := pomeloMessage.Encode(m)
+	encMsg, err := p.codec.EncodeMessage(m)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
-	bytes, err := pomeloPacket.Encode(pomeloPacket.Data, encMsg)
+	bytes, err := pomeloPacket.Encode(pomeloPacket.Data, encMsg, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	p.chWrite <- bytes
-	return m.ID, err
+	return nil
 }
 
 func (p *Client) SendRaw(typ pomeloPacket.Type, data []byte) error {
-	pkg, err := pomeloPacket.Encode(typ, data)
+	pkg, err := pomeloPacket.Encode(typ, data, pomeloPacket.DefaultMaxPacketSize)
 	if err != nil {
 		return err
 	}

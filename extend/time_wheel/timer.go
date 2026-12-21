@@ -60,7 +60,9 @@ func (t *Timer) Start() {
 		node.nextFunc = t.nextFunc
 	}
 	t.node = node
-	t.tw.submitAdd(node)
+	if !t.tw.submitAdd(node) {
+		t.node = nil
+	}
 }
 
 // Stop cancels the timer immediately: the running flag is cleared atomically, so
@@ -75,6 +77,12 @@ func (t *Timer) Stop() {
 	t.node.running.Store(false)
 	t.tw.submitRemove(t.id)
 	t.node = nil
+}
+
+// Scheduled reports whether Start found a first expiry for a schedule-driven
+// timer. Only meaningful on the owner goroutine after Start returns.
+func (t *Timer) Scheduled() bool {
+	return t.node != nil
 }
 
 // IsRunning reports whether the timer is active (added/started and not yet

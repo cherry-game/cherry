@@ -1,12 +1,9 @@
-// Package cherryError provides lightweight error constructors and sentinel errors
-// used throughout the Cherry framework.
+// Package cherryError provides lightweight error constructors, typed framework
+// errors and helpers used throughout the Cherry framework.
 //
 // Constructors:
-//   - Error / Errorf — create a new error
+//   - Errorf — create a formatted error, supporting %w wrapping
 //   - Wrap / Wrapf — wrap an existing error with context
-//
-// Sentinel errors are grouped by subsystem:
-//   - route, packet, message, protobuf, cluster, discovery, actor, func
 package cherryError
 
 import (
@@ -20,8 +17,9 @@ func Error(text string) error {
 }
 
 // Errorf creates a new error from a format string and args.
+// It delegates to fmt.Errorf so %w wrapping is supported.
 func Errorf(format string, a ...interface{}) error {
-	return Error(fmt.Sprintf(format, a...))
+	return fmt.Errorf(format, a...)
 }
 
 // Wrap wraps an existing error with additional context text.
@@ -35,59 +33,18 @@ func Wrapf(err error, format string, a ...interface{}) error {
 	return Wrap(err, text)
 }
 
-// --- sentinel errors ---
+// CodeError carries a non-zero remote response status code and its text
+// through an error-returning infrastructure boundary.
+type CodeError struct {
+	Text string
+	Code int32
+}
 
-// route
-var (
-	RouteFieldCantEmpty = Error("Route field cannot be empty")
-	RouteInvalid        = Error("Invalid route")
-)
+func (e *CodeError) Error() string {
+	return fmt.Sprintf("text = %s, code = %d", e.Text, e.Code)
+}
 
-// packet
-var (
-	PacketWrongType              = Error("Wrong packet type")
-	PacketSizeExceed             = Error("Codec: packet size exceeded")
-	PacketConnectClosed          = Error("Client connection closed")
-	PacketInvalidHeader          = Error("Invalid header")
-	PacketMsgSmallerThanExpected = Error("Received less data than expected, EOF?")
-)
-
-// message
-var (
-	MessageWrongType     = Error("Wrong message type")
-	MessageInvalid       = Error("Invalid message")
-	MessageRouteNotFound = Error("Route info not found in dictionary")
-)
-
-// protobuf
-var (
-	ProtobufWrongValueType = Error("Conversion on wrong value type")
-)
-
-// cluster
-var (
-	ClusterClientIsStop           = Error("Cluster client is stopped")
-	ClusterRequestTimeout         = Error("Cluster request timeout")
-	ClusterPacketMarshalFail      = Error("Cluster packet marshal failed")
-	ClusterPacketUnmarshalFail    = Error("Cluster packet unmarshal failed")
-	ClusterPublishFail            = Error("Cluster publish failed")
-	ClusterRequestFail            = Error("Cluster request failed")
-	ClusterNodeTypeIsNil          = Error("Cluster node type is nil")
-	ClusterNodeTypeMemberNotFound = Error("Cluster node type member not found")
-)
-
-// discovery
-var (
-	DiscoveryNotFoundNode = Error("Discovery node not found")
-)
-
-// actor
-var (
-	ActorPathError = Error("Actor path is invalid")
-)
-
-// func
-var (
-	FuncIsNil     = Error("Func is nil")
-	FuncTypeError = Error("Func type error")
-)
+// NewCodeError creates a CodeError.
+func NewCodeError(text string, code int32) error {
+	return &CodeError{Text: text, Code: code}
+}

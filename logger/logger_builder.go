@@ -52,7 +52,17 @@ func NewConfigLogger(config Config, commonFields map[string]string, wrappers []W
 
 	if config.PrintCaller {
 		encoderConfig.EncodeName = zapcore.FullNameEncoder
-		encoderConfig.FunctionKey = zapcore.OmitKey
+	} else {
+		// Function names need caller information, but disabling caller should
+		// not bring the file:line annotation back via AddCaller below.
+		encoderConfig.CallerKey = zapcore.OmitKey
+	}
+
+	if config.PrintFunction {
+		encoderConfig.FunctionKey = "func"
+	}
+
+	if config.PrintCaller || config.PrintFunction {
 		opts = append(opts, zap.AddCaller())
 	}
 
@@ -93,6 +103,10 @@ func NewConfigLogger(config Config, commonFields map[string]string, wrappers []W
 		zapcore.AddSync(zapcore.NewMultiWriteSyncer(writers...)),
 		zap.NewAtomicLevelAt(GetLevel(config.LogLevel)),
 	)
+
+	if config.PrintFunction {
+		core = newTrimFunctionNameCore(core)
+	}
 
 	for _, v := range wrappers {
 		core = v.Wrap(core)

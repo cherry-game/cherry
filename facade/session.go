@@ -4,6 +4,6 @@
 package cherryFacade
 
 type (
-	SID = string // session unique id
+	SID = string // session id: unique per connection and immutable for the Agent's lifetime
 	UID = int64  // user unique id
 )

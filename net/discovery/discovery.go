@@ -2,7 +2,7 @@
 //
 // It supports multiple discovery backends via the IDiscovery interface:
 //   - "default" mode: reads node topology from the profile config file (dev/test use)
-//   - "nats" mode: master-based discovery over NATS messaging
+//   - "nats" mode: server-based discovery over NATS messaging
 //   - "etcd" mode: distributed discovery via etcd (maintained in a separate repository)
 //
 // Custom backends can be registered via Register() and selected via the "cluster.discovery.mode"
@@ -79,12 +79,12 @@ func GetDiscovery(mode string) (cfacade.IDiscoveryComponent, error) {
 func GetMode() (string, error) {
 	config := cprofile.GetConfig("cluster").GetConfig("discovery")
 	if config.LastError() != nil {
-		return "", cerror.Error("`cluster` property not found in profile file.")
+		return "", cerror.Error("`cluster.discovery` property not found in profile file.")
 	}
 
 	mode := config.GetString("mode")
 	if mode == "" {
-		return "", cerror.Error("`discovery->mode` property not found in profile file.")
+		return "", cerror.Error("`cluster.discovery.mode` property not found in profile file.")
 	}
 
 	return mode, nil

@@ -16,8 +16,8 @@ type (
 	// If the Application is configured with isFrontend == true, a parser must
 	// be set or startup panics.
 	INetParser interface {
-		Load(application IApplication)       // register protocol-specific agent Actors
-		AddConnector(connector IConnector)   // attach a network connector to this parser
-		Connectors() []IConnector            // return all attached connectors
+		Load()                             // register protocol-specific agent Actors
+		AddConnector(connector IConnector) // attach a network connector to this parser
+		Connectors() []IConnector          // return all attached connectors
 	}
 )

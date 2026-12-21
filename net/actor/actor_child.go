@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	cherryCode "github.com/cherry-game/cherry/code"
+	ccode "github.com/cherry-game/cherry/code"
 	cfacade "github.com/cherry-game/cherry/facade"
 )
 
@@ -28,32 +28,31 @@ func (p *actorChild) onStop() {
 		return true
 	})
 
-	//p.childActors = nil
 	p.thisActor = nil
 }
 
-func (p *actorChild) Create(childID string, handler cfacade.IActorHandler) (cfacade.IActor, error) {
+func (p *actorChild) Create(childID string, handler cfacade.IActorHandler) (cfacade.IActor, int32) {
 	if p.thisActor.path.IsChild() {
-		return nil, ErrForbiddenCreateChildActor
+		return nil, ccode.ActorForbiddenCreateChild
 	}
 
 	if strings.TrimSpace(childID) == "" {
-		return nil, ErrActorIDIsNil
+		return nil, ccode.ActorIDIsNil
 	}
 
 	if thisActor, ok := p.Get(childID); ok {
-		return thisActor, nil
+		return thisActor, ccode.OK
 	}
 
-	childActor, err := newActor(p.thisActor.ActorID(), childID, handler, p.thisActor.system)
-	if err != nil {
-		return nil, err
+	childActor, errCode := newActor(p.thisActor.ActorID(), childID, handler, p.thisActor.system)
+	if ccode.IsFail(errCode) {
+		return nil, errCode
 	}
 
 	p.childActors.Store(childID, childActor)
 	go childActor.run()
 
-	return childActor, nil
+	return childActor, ccode.OK
 }
 
 func (p *actorChild) Get(childID string) (cfacade.IActor, bool) {
@@ -69,8 +68,23 @@ func (p *actorChild) GetActor(childID string) (*Actor, bool) {
 	return nil, false
 }
 
+// Remove removes and stops the child Actor with the given childID.
+// Removal is instance-safe: if a new child with the same childID was created
+// concurrently, only the matched instance is removed.
 func (p *actorChild) Remove(childID string) {
-	p.childActors.Delete(childID)
+	childActor, found := p.GetActor(childID)
+	if !found || childActor == nil {
+		return
+	}
+
+	p.remove(childID, childActor)
+	childActor.Exit()
+}
+
+// remove removes the exact child instance from the map without touching
+// another actor that may have been created later with the same childID.
+func (p *actorChild) remove(childID string, actor *Actor) {
+	p.childActors.CompareAndDelete(childID, actor)
 }
 
 func (p *actorChild) Each(fn func(cfacade.IActor)) {
@@ -82,11 +96,13 @@ func (p *actorChild) Each(fn func(cfacade.IActor)) {
 	})
 }
 
-func (p *actorChild) Call(childID, funcName string, args any) {
+func (p *actorChild) Call(childID, funcName string, args any) int32 {
 	if childActor, found := p.Get(childID); found {
 		path := cfacade.NewChildPath("", p.thisActor.ActorID(), childID)
-		childActor.Call(path, funcName, args)
+		return childActor.Call(path, funcName, args)
 	}
+
+	return ccode.ActorNotFound
 }
 
 func (p *actorChild) CallWait(childID, funcName string, arg, reply any) int32 {
@@ -95,5 +111,5 @@ func (p *actorChild) CallWait(childID, funcName string, arg, reply any) int32 {
 		return childActor.CallWait(path, funcName, arg, reply)
 	}
 
-	return cherryCode.ActorNotFound
+	return ccode.ActorNotFound
 }

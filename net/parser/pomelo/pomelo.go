@@ -10,8 +10,7 @@ import (
 func DefaultDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message) {
 	// current node
 	if agent.NodeType() == route.NodeType() {
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), agent.SID())
-		LocalDataRoute(agent, route, msg, targetPath)
+		LocalDataRoute(agent, route, msg, agent.AgentPath())
 		return
 	}
 
@@ -32,7 +31,7 @@ func DefaultDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message
 	targetPath := cfacade.NewPath(member.GetNodeID(), route.HandleName())
 	err := ClusterLocalDataRoute(agent, route, msg, member.GetNodeID(), targetPath)
 	if err != nil {
-		clog.Warnf("[sid = %s,uid = %d,route = %s] cluster local data error. err = %v",
+		clog.Warnf("[sid = %s,uid = %d,route = %s] Cluster local data error. err = %v",
 			agent.SID(),
 			agent.UID(),
 			msg.Route,

@@ -78,10 +78,3 @@ func (p *queue) _setCount(delta int32) {
 		}
 	}
 }
-
-func (p *queue) Destroy() {
-	close(p.C)
-	p.head = nil
-	p.tail = nil
-	p.count = 0
-}

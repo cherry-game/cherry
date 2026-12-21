@@ -13,12 +13,11 @@ import (
 // It holds a single cluster node's identity, network addresses, and
 // per-node settings loaded from the profile config.
 type Node struct {
-	nodeID     string              // globally unique node identifier
-	nodeType   string              // node type (e.g. "game", "gate", "map")
-	address    string              // public listen address (for frontend nodes)
-	rpcAddress string              // RPC listen address (reserved)
-	settings   cfacade.ProfileJSON // per-node settings subtree
-	enabled    bool                // whether this node is enabled
+	nodeID   string              // globally unique node identifier
+	nodeType string              // node type (e.g. "game", "gate", "map")
+	address  string              // public listen address (for frontend nodes)
+	settings cfacade.ProfileJSON // per-node settings subtree
+	enabled  bool                // whether this node is enabled
 }
 
 // NodeID returns the globally unique node identifier.
@@ -36,11 +35,6 @@ func (n *Node) Address() string {
 	return n.address
 }
 
-// RpcAddress returns the RPC listen address (reserved).
-func (n *Node) RpcAddress() string {
-	return n.rpcAddress
-}
-
 // Settings returns the per-node settings subtree from the profile config.
 func (n *Node) Settings() cfacade.ProfileJSON {
 	return n.settings
@@ -54,8 +48,8 @@ func (n *Node) Enabled() bool {
 // String returns a human-readable representation of the node.
 func (n *Node) String() string {
 	return fmt.Sprintf(
-		"nodeID=%s nodeType=%s address=%s rpcAddress=%s enabled=%t",
-		n.nodeID, n.nodeType, n.address, n.rpcAddress, n.enabled,
+		"nodeID=%s nodeType=%s address=%s enabled=%t",
+		n.nodeID, n.nodeType, n.address, n.enabled,
 	)
 }
 
@@ -69,7 +63,7 @@ func (n *Node) String() string {
 func GetNodeWithConfig(config *Config, nodeID string) (cfacade.INode, error) {
 	nodeConfig := config.GetConfig("node")
 	if nodeConfig.LastError() != nil {
-		return nil, cerr.Error("\"nodes\" property not found in profile file")
+		return nil, cerr.Errorf("`node` property not found in profile file. [nodeID = %s]", nodeID)
 	}
 
 	for _, nodeType := range nodeConfig.Keys() {
@@ -82,19 +76,18 @@ func GetNodeWithConfig(config *Config, nodeID string) (cfacade.INode, error) {
 			}
 
 			node := &Node{
-				nodeID:     nodeID,
-				nodeType:   nodeType,
-				address:    item.GetString("address"),
-				rpcAddress: item.GetString("rpc_address"),
-				settings:   item.GetConfig("__settings__"),
-				enabled:    item.GetBool("enabled"),
+				nodeID:   nodeID,
+				nodeType: nodeType,
+				address:  item.GetString("address"),
+				settings: item.GetConfig("__settings__"),
+				enabled:  item.GetBool("enabled"),
 			}
 
 			return node, nil
 		}
 	}
 
-	return nil, cerr.Errorf("nodeID %s not found", nodeID)
+	return nil, cerr.Errorf("NodeID = %s not found", nodeID)
 }
 
 // LoadNode looks up a node from the already-loaded global config.

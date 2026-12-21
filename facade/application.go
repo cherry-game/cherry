@@ -18,27 +18,27 @@ type (
 		NodeID() string        // globally unique node ID
 		NodeType() string      // node type (e.g. "game", "gate", "map")
 		Address() string       // public listen address (for frontend nodes)
-		RpcAddress() string    // RPC listen address (reserved)
 		Settings() ProfileJSON // node settings from profile
 		Enabled() bool         // whether this node is enabled
 	}
 
 	IApplication interface {
 		INode
-		Running() bool                     // whether the application is running
-		DieChan() chan bool                // closed when application shuts down
-		IsFrontend() bool                  // whether this is a frontend node
-		Register(components ...IComponent) // register components (before startup)
-		Find(name string) IComponent       // find a component by name
-		Remove(name string) IComponent     // remove a component by name
-		All() []IComponent                 // list all registered components
-		OnShutdown(fn ...func())           // register shutdown hooks (called in registration order)
-		Startup()                          // start the application (blocks until shutdown)
-		Shutdown()                         // shut down the application
-		Serializer() ISerializer           // message serializer
-		Discovery() IDiscovery             // node discovery service
-		Cluster() ICluster                 // cluster messaging service
-		ActorSystem() IActorSystem         // Actor system
+		Running() bool                            // whether the application is running
+		DieChan() chan bool                       // closed when application shuts down
+		IsFrontend() bool                         // whether this is a frontend node
+		Register(components ...IComponentHandler) // register custom components (before startup)
+		Find(name string) IComponent              // find a custom component by name
+		Remove(name string) IComponent            // remove a custom component by name
+		All() []IComponent                        // list custom components in registration order
+		OnStartup(fn ...func())                   // register startup hooks (called after OnAfterInit, before running)
+		OnShutdown(fn ...func())                  // register shutdown hooks (called in registration order)
+		Startup()                                 // start the application (blocks until shutdown)
+		Shutdown()                                // shut down the application
+		Serializer() ISerializer                  // message serializer
+		Discovery() IDiscovery                    // node discovery service
+		Cluster() ICluster                        // cluster messaging service
+		ActorSystem() IActorSystem                // Actor system
 	}
 
 	// ProfileJSON is a typed profile/config reader backed by jsoniter.

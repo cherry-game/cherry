@@ -66,10 +66,10 @@ cherry.Configure("etc/profile/dev.json", "game-1", true, cherry.Cluster).
 Lifecycle guarantees:
 
 ```
-Register → Set → Init → OnAfterInit → (running) → OnBeforeStop → OnStop
+Register → Set → Init → OnAfterInit → OnStartup → OnRunning (running) → OnBeforeStop → OnStop
 ```
 
-Components stop in reverse registration order. Graceful shutdown via `SIGINT` / `SIGQUIT` / `SIGTERM`.
+Components stop in registration order; built-in components (connectors, ActorSystem, discovery, cluster) are driven by the framework in a fixed order. Graceful shutdown via `SIGINT` / `SIGQUIT` / `SIGTERM`.
 
 ### Actor Model
 
@@ -108,7 +108,7 @@ Three discovery backends, configurable via profile:
 | Mode | Value | Scenario |
 |------|-------|----------|
 | `default` | Read from profile config | Single-process dev/test |
-| `nats` | NATS master/worker heartbeat | Multi-node production |
+| `nats` | NATS server/client discovery | Multi-node production |
 | `etcd` | etcd lease + watch | Multi-node production (separate repo) |
 
 ```go
@@ -151,8 +151,6 @@ Two protocol formats:
 
 ### Message & Serialization
 
-Zero-allocation message passing with object pooling:
-
 ```go
 msg := cherryFacade.GetMessage()
 msg.Source = "game-1.player-100"
@@ -161,7 +159,6 @@ msg.FuncName = "enter"
 msg.Args = myPayload
 ```
 
-- `sync.Pool` based message pool with reference counting
 - **Protobuf** (default) and **JSON** serializers
 - In-process messages skip serialization; cross-node messages auto-marshal via `ClusterPacket`
 

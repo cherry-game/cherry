@@ -1,16 +1,11 @@
 package cherryProto
 
 import (
-	cconst "github.com/cherry-game/cherry/const"
 	cstring "github.com/cherry-game/cherry/extend/string"
 )
 
 func (x *Session) IsBind() bool {
 	return x.Uid > 0
-}
-
-func (x *Session) ActorPath() string {
-	return x.AgentPath + cconst.DOT + x.Sid
 }
 
 func (x *Session) Add(key string, value interface{}) {

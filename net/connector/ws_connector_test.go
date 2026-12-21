@@ -1,36 +1,34 @@
 package cherryConnector
 
 import (
-	"fmt"
 	"net"
-	"sync"
 	"testing"
+	"time"
 
-	clog "github.com/cherry-game/cherry/logger"
+	"github.com/gorilla/websocket"
 )
 
-// websocket client http://www.websocket-test.com/
-func TestNewWSConnector(t *testing.T) {
-	wg := &sync.WaitGroup{}
-	wg.Add(1)
-
-	ws := NewWS(":9071")
+func TestWSConnectorAccept(t *testing.T) {
+	ws := NewWS("127.0.0.1:0")
+	accepted := make(chan net.Conn, 1)
 	ws.OnConnect(func(conn net.Conn) {
-		clog.Infof("new net.Conn = %s", conn.RemoteAddr())
-		go func() {
-			for {
-				buf := make([]byte, 2048)
-				for {
-					n, err := conn.Read(buf)
-					if err != nil {
-						return
-					}
-					fmt.Println(buf[:n])
-				}
-			}
-		}()
+		accepted <- conn
 	})
-	ws.Start()
 
-	wg.Wait()
+	ws.Start()
+	defer ws.Stop()
+
+	addr := ws.listener.Addr().String()
+	client, _, err := websocket.DefaultDialer.Dial("ws://"+addr, nil)
+	if err != nil {
+		t.Fatalf("WebSocket dial failed: %v", err)
+	}
+	defer client.Close()
+
+	select {
+	case server := <-accepted:
+		_ = server.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnConnect was not invoked")
+	}
 }

@@ -1,6 +1,7 @@
 package pomelo
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -19,9 +20,10 @@ import (
 
 // Agent lifecycle states.
 const (
-	AgentInit    int32 = 0 // initial state, before handshake
-	AgentWaitAck int32 = 1 // waiting for handshake ack
-	AgentWorking int32 = 2 // normal operation
+	AgentInit    int32 = 0 // initial state, before Run
+	AgentStarted int32 = 1 // Run started, before handshake
+	AgentWaitAck int32 = 2 // waiting for handshake ack
+	AgentWorking int32 = 3 // normal operation
 	AgentClosed  int32 = 4 // closed, no further processing
 )
 
@@ -32,10 +34,10 @@ type (
 		cfacade.IApplication                      // app
 		conn                 net.Conn             // low-level conn fd
 		state                atomic.Int32         // current agent state
-		sid                  cfacade.SID          // connection identity, set once at creation
+		sid                  cfacade.SID          // connection identity: unique per connection, set once at creation
 		uid                  atomic.Int64         // bound user id: written by Bind, read from several goroutines
 		ip                   string               // connection identity, set once at creation
-		agentPath            string               // the parser actor this connection belongs to, set once at creation
+		agentPath            string               // the agent actor path of this connection, set once at creation
 		data                 *cproto.SessionData  // the connection's session key/values
 		chDie                chan struct{}        // signal writeChan to exit
 		chPending            chan *pendingMessage // push message queue
@@ -43,6 +45,7 @@ type (
 		chKick               chan []byte          // kick channel: write bytes then close within writeChan
 		lastAt               atomic.Int64         // last heartbeat unix time stamp
 		onCloseFunc          []OnCloseFunc        // on close agent
+		cmd                  *Command             // parser command config, owned by creator
 	}
 
 	// pendingMessage is a deferred message waiting to be encoded and sent.
@@ -65,18 +68,21 @@ type (
 // Binding it into the lookup maps afterwards is the caller's job — see BindSID.
 //
 // sid and agentPath are connection identity: they are captured here and never
-// change, so any goroutine may read them. The session key/values start empty and
-// are reached through Data.
-func NewAgent(app cfacade.IApplication, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
+// change, so any goroutine may read them. sid is generated when the connection
+// is accepted, is unique per connection, and is never reused: one sid maps to
+// exactly one Agent/connection and is never rebound to a different uid. The
+// session key/values start empty and are reached through Data.
+func NewAgent(app cfacade.IApplication, command *Command, conn net.Conn, sid cfacade.SID, agentPath string) *Agent {
 	agent := &Agent{
 		IApplication: app,
+		cmd:          command,
 		conn:         conn,
 		sid:          sid,
 		ip:           cnet.GetIPV4(conn.RemoteAddr()),
 		agentPath:    agentPath,
 		chDie:        make(chan struct{}),
-		chPending:    make(chan *pendingMessage, cmd.writeBacklog),
-		chWrite:      make(chan []byte, cmd.writeBacklog),
+		chPending:    make(chan *pendingMessage, command.writeBacklog),
+		chWrite:      make(chan []byte, command.writeBacklog),
 		chKick:       make(chan []byte, 1),
 		data:         &cproto.SessionData{},
 	}
@@ -170,12 +176,13 @@ func (a *Agent) RemoveData(key string) {
 // syncing the session to another node.
 func (a *Agent) NewSession(mid uint) *cproto.Session {
 	return &cproto.Session{
-		Sid:       a.sid,
-		Uid:       a.UID(),
-		AgentPath: a.agentPath,
-		Ip:        a.ip,
-		Data:      a.data.Clone(),
-		Mid:       uint32(mid),
+		Sid:        a.sid,
+		Uid:        a.UID(),
+		AgentPath:  a.agentPath,
+		Ip:         a.ip,
+		Mid:        uint32(mid),
+		FromNodeID: a.NodeID(),
+		Data:       a.data.Clone(),
 	}
 }
 
@@ -215,7 +222,7 @@ func (a *Agent) SendRaw(bytes []byte) {
 
 // SendPacket encodes data with the given packet type and enqueues it.
 func (a *Agent) SendPacket(typ pomeloPacket.Type, data []byte) {
-	pkg, err := pomeloPacket.Encode(typ, data)
+	pkg, err := a.cmd.EncodePacket(typ, data)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Packet encode error. [error = %v]", a.SID(), a.UID(), err)
 		return
@@ -282,7 +289,7 @@ func (a *Agent) Kick(reason interface{}, closed bool) {
 		return
 	}
 
-	pkg, err := pomeloPacket.Encode(pomeloPacket.Kick, bytes)
+	pkg, err := a.cmd.EncodePacket(pomeloPacket.Kick, bytes)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Kick packet encode error. [closed = %v, reason = %+v, err = %s]",
 			a.SID(), a.UID(), closed, reason, err)
@@ -305,10 +312,10 @@ func (a *Agent) Kick(reason interface{}, closed bool) {
 }
 
 // Close signals the agent to shut down by setting state to AgentClosed,
-// closing chDie, and forcing a write deadline to unblock writeChan if it
-// is stuck on conn.Write. Actual teardown (conn.Close, Unbind, callbacks)
-// happens in writeChan's defer via closeClean.
-// Safe to call multiple times — only the first call takes effect.
+// closing chDie, and closing the connection to unblock readChan/writeChan if
+// either is stuck in conn.Read or conn.Write. Actual teardown (Unbind,
+// callbacks, final conn.Close) still happens in writeChan's defer via
+// closeClean. Safe to call multiple times — only the first call takes effect.
 func (a *Agent) Close() {
 	if a.SetState(AgentClosed) {
 		select {
@@ -316,13 +323,17 @@ func (a *Agent) Close() {
 		default:
 			close(a.chDie)
 		}
-		// force unblock writeChan if stuck on conn.Write
-		a.conn.SetWriteDeadline(time.Now().Add(-1))
+		// Close the connection to unblock a goroutine stuck on conn.Read/Write;
+		// teardown still executes in writeChan via closeClean.
+		if a.conn != nil {
+			_ = a.conn.Close()
+		}
 	}
 }
 
 // closeClean tears down the agent: runs onClose callbacks, unbinds,
-// closes the connection, and logs.
+// closes the connection, and logs. Close() usually closes the connection
+// first, so net.ErrClosed here is expected and not logged as an error.
 func (a *Agent) closeClean() {
 	for _, fn := range a.onCloseFunc {
 		cutils.Try(func() { fn(a) }, func(errString string) {
@@ -330,11 +341,15 @@ func (a *Agent) closeClean() {
 				a.SID(), a.UID(), errString)
 		})
 	}
+	a.onCloseFunc = nil
 
-	// remove from sidAgentMap and uidMap
+	// remove from sidAgentMap and uidSIDMap
 	a.Unbind()
 
 	closeErr := a.conn.Close()
+	if errors.Is(closeErr, net.ErrClosed) {
+		closeErr = nil
+	}
 	if clog.PrintLevel(zapcore.InfoLevel) {
 		clog.Infof("[sid = %s,uid = %d] Agent closed. [count = %d, ip = %s, error = %v]",
 			a.SID(), a.UID(), Count(), a.RemoteAddr(), closeErr)
@@ -342,7 +357,8 @@ func (a *Agent) closeClean() {
 }
 
 // AddOnClose registers a callback to be invoked during agent teardown.
-// Must be called while the agent is in AgentInit state.
+// Must be called before Run() while the agent is in AgentInit state; the
+// callback slice is only touched by writeChan after Run starts.
 func (a *Agent) AddOnClose(fn OnCloseFunc) {
 	if a.state.Load() != AgentInit {
 		clog.Warnf("[sid = %s,uid = %d] AddOnClose failed: agent is not in Init state. [state = %d]",
@@ -358,6 +374,10 @@ func (a *Agent) AddOnClose(fn OnCloseFunc) {
 // Run starts the two goroutines that manage the agent's lifetime:
 // readChan reads incoming packets, writeChan writes outgoing data and owns teardown.
 func (a *Agent) Run() {
+	if !a.state.CompareAndSwap(AgentInit, AgentStarted) {
+		return
+	}
+
 	go a.writeChan()
 	go a.readChan()
 }
@@ -375,7 +395,7 @@ func (a *Agent) readChan() {
 			return
 		}
 
-		packets, isBreak, err := pomeloPacket.Read(a.conn)
+		packets, isBreak, err := pomeloPacket.Read(a.conn, a.cmd.readMaxPacketSize)
 		if isBreak || err != nil {
 			if clog.PrintLevel(zapcore.InfoLevel) {
 				clog.Infof("[sid = %s,uid = %d] Agent read chan exit. [isBreak = %v, error = %v]",
@@ -407,7 +427,7 @@ func (a *Agent) readChan() {
 // ensuring conn.Close, Unbind, callbacks, and channel drain all happen in
 // this single goroutine.
 func (a *Agent) writeChan() {
-	ticker := time.NewTicker(cmd.heartbeatTime)
+	ticker := time.NewTicker(a.cmd.heartbeatTime)
 	defer func() {
 		ticker.Stop()
 		a.Close()
@@ -430,7 +450,7 @@ func (a *Agent) writeChan() {
 			return
 		case <-ticker.C:
 			lastAt = a.lastAt.Load()
-			deadline = time.Now().Add(-cmd.heartbeatTime).Unix()
+			deadline = time.Now().Add(-a.cmd.heartbeatTime).Unix()
 			if lastAt < deadline {
 				if clog.PrintLevel(zapcore.DebugLevel) {
 					clog.Debugf("[sid = %s,uid = %d] Check heartbeat timeout.", a.SID(), a.UID())
@@ -463,8 +483,18 @@ func (a *Agent) write(bytes []byte) error {
 
 // processPacket dispatches an incoming packet to its registered handler.
 // If the packet type is unknown, it signals Close and returns.
+// A panic in the handler is recovered so a malformed client packet cannot
+// crash the process; the offending connection is closed instead.
 func (a *Agent) processPacket(packet *pomeloPacket.Packet) {
-	process, found := cmd.onPacketFuncMap[packet.Type()]
+	defer func() {
+		if r := recover(); r != nil {
+			clog.Warnf("[sid = %s,uid = %d] Packet process panic, close connect! [packet = %+v, panic = %v]",
+				a.SID(), a.UID(), packet, r)
+			a.Close()
+		}
+	}()
+
+	process, found := a.cmd.onPacketFuncMap[packet.Type()]
 	if !found {
 		if clog.PrintLevel(zapcore.DebugLevel) {
 			clog.Warnf("[sid = %s,uid = %d] Packet type not found, close connect! [packet = %+v]", a.SID(), a.UID(), packet)
@@ -494,7 +524,7 @@ func (a *Agent) processPending(data *pendingMessage) {
 		Error: data.err,
 	}
 
-	em, err := pomeloMessage.Encode(m)
+	em, err := a.cmd.EncodeMessage(m)
 	if err != nil {
 		clog.Warnf("[sid = %s,uid = %d] Message encode error. [error = %v]", a.SID(), a.UID(), err)
 		return

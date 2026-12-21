@@ -23,7 +23,9 @@ func GetNatsMsg() *nats.Msg {
 }
 
 func ReleaseNatsMsg(natsMsg *nats.Msg) {
-	clear(natsMsg.Header)
+	// Detach the header map instead of clearing it: callers may have assigned
+	// their own Header map to the message. GetNatsMsg reinitializes it on reuse.
+	natsMsg.Header = nil
 	natsMsg.Subject = ""
 	natsMsg.Reply = ""
 	natsMsg.Data = nil

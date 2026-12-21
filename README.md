@@ -67,10 +67,10 @@ cherry.Configure("etc/profile/dev.json", "game-1", true, cherry.Cluster).
 生命周期保证：
 
 ```
-Register → Set → Init → OnAfterInit → (运行中) → OnBeforeStop → OnStop
+Register → Set → Init → OnAfterInit → OnStartup → OnRunning（运行中）→ OnBeforeStop → OnStop
 ```
 
-组件按注册的逆序停止。通过 `SIGINT` / `SIGQUIT` / `SIGTERM` 信号触发优雅关闭。
+业务组件按注册顺序停止；框架内置组件（connectors、ActorSystem、discovery、cluster）由框架按固定顺序手工驱动。通过 `SIGINT` / `SIGQUIT` / `SIGTERM` 信号触发优雅关闭。
 
 ### Actor 模型
 
@@ -152,8 +152,6 @@ discovery.OnRemoveMember(func(m IMember) {
 
 ### 消息 & 序列化
 
-基于对象池的零分配消息传递：
-
 ```go
 msg := cherryFacade.GetMessage()
 msg.Source = "game-1.player-100"
@@ -162,7 +160,6 @@ msg.FuncName = "enter"
 msg.Args = myPayload
 ```
 
-- `sync.Pool` 消息池 + 引用计数，减少 GC 压力
 - 默认 **Protobuf** 序列化，同时支持 **JSON**
 - 同进程消息免序列化直传；跨节点消息通过 `ClusterPacket` 自动编解码
 

@@ -9,16 +9,23 @@ import (
 )
 
 var (
-	sidAgentMap = sync.Map{} // sid → *Agent
-	uidMap      = sync.Map{} // uid → sid
+	// agentMu guards sidAgentMap and uidSIDMap. It keeps the two maps and the
+	// per-agent uid consistent across Bind/Unbind transactions.
+	agentMu     sync.RWMutex
+	sidAgentMap = make(map[cfacade.SID]*Agent)      // sid → *Agent
+	uidSIDMap   = make(map[cfacade.UID]cfacade.SID) // uid → sid
 )
 
 // BindSID registers an agent in the sid lookup map.
 func BindSID(agent *Agent) {
-	sidAgentMap.Store(agent.SID(), agent)
+	agentMu.Lock()
+	sidAgentMap[agent.SID()] = agent
+	agentMu.Unlock()
 }
 
-// Bind associates a uid with an existing sid.
+// Bind associates a uid with an existing sid. A sid is unique to one
+// connection/Agent and is not rebound to a different uid; duplicate login is a
+// different sid binding the same uid.
 // Returns any previously bound agent for the same uid (duplicate login).
 func Bind(sid cfacade.SID, uid cfacade.UID) (*Agent, error) {
 	if sid == "" {
@@ -28,18 +35,21 @@ func Bind(sid cfacade.SID, uid cfacade.UID) (*Agent, error) {
 		return nil, cerr.Errorf("[uid = %d] less than 1.", uid)
 	}
 
-	agent, found := GetAgentWithSID(sid)
+	agentMu.Lock()
+	defer agentMu.Unlock()
+
+	agent, found := sidAgentMap[sid]
 	if !found {
 		return nil, cerr.Errorf("[sid = %s] does not exist.", sid)
 	}
 
 	var oldAgent *Agent
-	if oldSID, found := GetSID(uid); found && oldSID != sid {
-		oldAgent, _ = GetAgentWithSID(oldSID)
+	if oldSID, found := uidSIDMap[uid]; found && oldSID != sid {
+		oldAgent = sidAgentMap[oldSID]
 	}
 
 	agent.SetUID(uid)
-	uidMap.Store(uid, sid)
+	uidSIDMap[uid] = sid
 
 	return oldAgent, nil
 }
@@ -47,34 +57,33 @@ func Bind(sid cfacade.SID, uid cfacade.UID) (*Agent, error) {
 // Unbind removes the sid→agent mapping and cleans up the uid→sid entry
 // if it still points to this sid.
 func Unbind(sid cfacade.SID) {
-	agent, found := popAgent(sid)
+	var found bool
+
+	agentMu.Lock()
+	agent, ok := sidAgentMap[sid]
+	if ok {
+		delete(sidAgentMap, sid)
+		if nowSID, ok := uidSIDMap[agent.UID()]; ok && nowSID == sid {
+			delete(uidSIDMap, agent.UID())
+		}
+		found = true
+	}
+	agentMu.Unlock()
+
 	if !found {
 		return
-	}
-
-	if nowSID, ok := GetSID(agent.UID()); ok && nowSID == sid {
-		uidMap.Delete(agent.UID())
 	}
 
 	clog.Debugf("Unbind agent. sid = %s", sid)
 }
 
-// popAgent looks up and removes an agent by sid.
-func popAgent(sid cfacade.SID) (*Agent, bool) {
-	agentValue, found := sidAgentMap.LoadAndDelete(sid)
-	if !found {
-		return nil, false
-	}
-	return agentValue.(*Agent), true
-}
-
 // GetAgentWithSID looks up an agent by session id.
 func GetAgentWithSID(sid cfacade.SID) (*Agent, bool) {
-	agentValue, found := sidAgentMap.Load(sid)
-	if !found {
-		return nil, false
-	}
-	return agentValue.(*Agent), true
+	agentMu.RLock()
+	agent, found := sidAgentMap[sid]
+	agentMu.RUnlock()
+
+	return agent, found
 }
 
 // GetAgentWithUID looks up an agent by user id.
@@ -82,11 +91,17 @@ func GetAgentWithUID(uid cfacade.UID) (*Agent, bool) {
 	if uid < 1 {
 		return nil, false
 	}
-	sid, found := GetSID(uid)
+
+	agentMu.RLock()
+	defer agentMu.RUnlock()
+
+	sid, found := uidSIDMap[uid]
 	if !found {
 		return nil, false
 	}
-	return GetAgentWithSID(sid)
+
+	agent, found := sidAgentMap[sid]
+	return agent, found
 }
 
 // GetAgent resolves an agent by sid first, falling back to uid.
@@ -102,33 +117,33 @@ func GetAgent(sid string, uid cfacade.UID) (*Agent, bool) {
 
 // GetSID returns the session id bound to the given user id.
 func GetSID(uid int64) (cfacade.SID, bool) {
-	sidValue, found := uidMap.Load(uid)
-	if !found {
-		return "", false
-	}
-	sid, ok := sidValue.(cfacade.SID)
-	if !ok {
-		return "", false
-	}
-	return sid, true
+	agentMu.RLock()
+	sid, found := uidSIDMap[uid]
+	agentMu.RUnlock()
+
+	return sid, found
 }
 
-// ForeachAgent iterates over all connected agents.
+// ForeachAgent iterates over all connected agents. The callback runs without
+// holding the lock and may call other registration APIs.
 func ForeachAgent(fn func(a *Agent)) {
-	sidAgentMap.Range(func(key, value any) bool {
-		if agent, ok := value.(*Agent); ok {
-			fn(agent)
-		}
-		return true
-	})
+	agentMu.RLock()
+	agents := make([]*Agent, 0, len(sidAgentMap))
+	for _, agent := range sidAgentMap {
+		agents = append(agents, agent)
+	}
+	agentMu.RUnlock()
+
+	for _, agent := range agents {
+		fn(agent)
+	}
 }
 
 // Count returns the total number of connected agents.
 func Count() int {
-	count := 0
-	sidAgentMap.Range(func(key, value any) bool {
-		count += 1
-		return true
-	})
+	agentMu.RLock()
+	count := len(sidAgentMap)
+	agentMu.RUnlock()
+
 	return count
 }

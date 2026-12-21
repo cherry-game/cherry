@@ -147,4 +147,8 @@ func TestCountAndForeach(t *testing.T) {
 	if seen < before+3 {
 		t.Fatalf("ForeachAgent saw %d, expected at least %d", seen, before+3)
 	}
+
+	for i := 0; i < 3; i++ {
+		Unbind(cfacade.SID("sid-foreach-" + string(rune('a'+i))))
+	}
 }

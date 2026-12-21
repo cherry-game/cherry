@@ -8,10 +8,15 @@ import (
 )
 
 type (
+	timerInvoke struct {
+		fn   func()
+		once bool
+	}
+
 	actorTimer struct {
-		queue          // queue
-		thisActor      *Actor
-		timerInvokeMap map[uint64]func() // key:timerID,value:business callback (invokeFunc)
+		queue                                 // queue
+		thisActor      *Actor                 // this actor
+		timerInvokeMap map[uint64]timerInvoke // key:timerID, value:business callback with its one-shot flag.
 	}
 )
 
@@ -19,7 +24,7 @@ func newTimer(thisActor *Actor) actorTimer {
 	return actorTimer{
 		queue:          newQueue(),
 		thisActor:      thisActor,
-		timerInvokeMap: make(map[uint64]func()),
+		timerInvokeMap: make(map[uint64]timerInvoke),
 	}
 }
 
@@ -92,17 +97,22 @@ func (p *actorTimer) AddSchedule(s ITimerSchedule, fn func()) ITimerHandle {
 		return nil
 	}
 
-	var timer ITimerHandle
-	timer = p.thisActor.system.timeWheel.AddScheduleTimer(s, func() {
+	// Assign the handle before starting: the timer wheel may invoke the
+	// callback on its driver goroutine as soon as Start submits it, and the
+	// callback reads timer.
+	var timer *ctimeWheel.Timer
+	timer = p.thisActor.system.timeWheel.NewScheduleTimer(s, func() {
 		p.Push(timer.ID())
 	})
+	timer.Start()
 
-	if timer == nil {
-		clog.Warnf("Build schedule fail. ITimerSchedule = %+v, fn = %+v", s, fn)
+	if !timer.Scheduled() {
+		clog.Warnf("Add schedule fail. ITimerSchedule = %+v, fn = %+v", s, fn)
 		return nil
 	}
 
-	p.addTimerInvoke(timer.ID(), fn)
+	// Scheduled timers re-schedule themselves, so they are always recurring.
+	p.addTimerInvoke(timer.ID(), fn, false)
 
 	return timer
 }
@@ -128,30 +138,40 @@ func (p *actorTimer) RemoveAll() {
 // unstarted.
 func (p *actorTimer) newTimerHandle(delay time.Duration, fn func(), once bool) ITimerHandle {
 	if delay < ctimeWheel.DefaultTick || fn == nil {
-		clog.Warnf("[Timer] parameter error. delay = %+v", delay)
+		clog.Warnf("Parameter error. delay = %+v", delay)
 		return nil
 	}
+
 	var t ITimerHandle
 	t = p.thisActor.system.timeWheel.NewTimer(delay, func() {
 		p.Push(t.ID())
 	}, once)
-	p.addTimerInvoke(t.ID(), fn)
+
+	p.addTimerInvoke(t.ID(), fn, once)
+
 	return t
 }
 
-func (p *actorTimer) addTimerInvoke(timerID uint64, fn func()) {
-	p.timerInvokeMap[timerID] = fn
+func (p *actorTimer) addTimerInvoke(timerID uint64, fn func(), once bool) {
+	p.timerInvokeMap[timerID] = timerInvoke{fn: fn, once: once}
 }
 
-func (p *actorTimer) invokeFunc(timerID uint64) {
-	fn, found := p.timerInvokeMap[timerID]
+// invoke runs the business callback registered for timerID. A one-shot entry
+// is deleted before the callback runs so a panic cannot leave it behind;
+// ITimerHandle.Stop only stops the wheel timer and does not touch this map.
+func (p *actorTimer) invoke(timerID uint64) {
+	entry, found := p.timerInvokeMap[timerID]
 	if !found {
 		return
 	}
 
+	if entry.once {
+		delete(p.timerInvokeMap, timerID)
+	}
+
 	defer func() {
 		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] Timer invoke error. [timerID = %d, err = %+v]",
+			clog.Errorf("Timer invoke panic. [path = %s, timerID = %d, panic = %v]",
 				p.thisActor.Path(),
 				timerID,
 				rev,
@@ -159,5 +179,5 @@ func (p *actorTimer) invokeFunc(timerID uint64) {
 		}
 	}()
 
-	fn()
+	entry.fn()
 }

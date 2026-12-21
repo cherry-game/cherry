@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-option go_package = "github.com/cherry-game/cherry/net/proto/proto;cherryProto";
+option go_package = "github.com/cherry-game/cherry/net/proto;cherryProto";
 
 package cherryProto;
 
@@ -16,11 +16,8 @@ message NodeID {
 message Member {
   string              nodeID = 1;           // node id
   string              nodeType = 2;         // node type
-  string              address = 3;          // rpc ip address
   map<string, string> settings = 4;         // node settings data
-  int64               lastAt = 5;           // last check time
   int64               heartbeatTimeout = 6; // The heartbeat timeout period (in milliseconds) for custom node configuration
-  //map<string, int32>  routes   = 5; // route list  key:route name,value:status 0.enable 1.disable
 }
 
 // member list data
@@ -49,6 +46,7 @@ message Session {
   string agentPath = 3;           // frontend actor agent path
   string ip = 4;                  // ip address
   uint32 mid = 5;                 // message id of the message being routed; per message, not session state
+  string fromNodeID = 6;          // from nodeID
   map<string, string> data = 7;   // extend data
 }
 
@@ -71,16 +69,4 @@ message PomeloKick {
   int64 uid = 2;
   bytes reason = 3;
   bool close = 4;
-}
-
-message PomeloBroadcast {
-  PushType pushType = 1;      // broadcast push type
-  repeated int64 uidList = 2; // broadcast the uid list
-  string route = 3;           // push route
-  bytes data = 4;             // push data
-
-  enum PushType {
-    AllUID = 0;       // all agent with uid
-    UID = 1;          // uidList
-  }
 }
