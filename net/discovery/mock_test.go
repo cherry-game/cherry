@@ -29,26 +29,26 @@ type mockApp struct {
 	serial    cfacade.ISerializer
 }
 
-func (a *mockApp) NodeID() string                    { return a.nodeID }
-func (a *mockApp) NodeType() string                  { return a.nodeType }
-func (a *mockApp) Settings() cfacade.ProfileJSON     { return a.settings }
-func (a *mockApp) Running() bool                     { return a.isRunning }
-func (a *mockApp) Serializer() cfacade.ISerializer   { return a.serial }
-func (a *mockApp) DieChan() chan bool                { return nil }
-func (a *mockApp) IsFrontend() bool                  { return false }
-func (a *mockApp) Register(...cfacade.IComponent)    {}
-func (a *mockApp) Find(string) cfacade.IComponent    { return nil }
-func (a *mockApp) Remove(string) cfacade.IComponent  { return nil }
-func (a *mockApp) All() []cfacade.IComponent         { return nil }
-func (a *mockApp) OnStartup(...func())               {}
-func (a *mockApp) OnShutdown(...func())              {}
-func (a *mockApp) Startup()                          {}
-func (a *mockApp) Shutdown()                         {}
-func (a *mockApp) Discovery() cfacade.IDiscovery     { return nil }
-func (a *mockApp) Cluster() cfacade.ICluster         { return nil }
-func (a *mockApp) ActorSystem() cfacade.IActorSystem { return nil }
-func (a *mockApp) Address() string                   { return "" }
-func (a *mockApp) Enabled() bool                     { return true }
+func (a *mockApp) NodeID() string                        { return a.nodeID }
+func (a *mockApp) NodeType() string                      { return a.nodeType }
+func (a *mockApp) Settings() cfacade.ProfileJSON         { return a.settings }
+func (a *mockApp) Running() bool                         { return a.isRunning }
+func (a *mockApp) Serializer() cfacade.ISerializer       { return a.serial }
+func (a *mockApp) DieChan() chan bool                    { return nil }
+func (a *mockApp) IsFrontend() bool                      { return false }
+func (a *mockApp) Register(...cfacade.IComponentHandler) {}
+func (a *mockApp) Find(string) cfacade.IComponent        { return nil }
+func (a *mockApp) Remove(string) cfacade.IComponent      { return nil }
+func (a *mockApp) All() []cfacade.IComponent             { return nil }
+func (a *mockApp) OnStartup(...func())                   {}
+func (a *mockApp) OnShutdown(...func())                  {}
+func (a *mockApp) Startup()                              {}
+func (a *mockApp) Shutdown()                             {}
+func (a *mockApp) Discovery() cfacade.IDiscovery         { return nil }
+func (a *mockApp) Cluster() cfacade.ICluster             { return nil }
+func (a *mockApp) ActorSystem() cfacade.IActorSystem     { return nil }
+func (a *mockApp) Address() string                       { return "" }
+func (a *mockApp) Enabled() bool                         { return true }
 
 // newTestComponentMaster creates a ComponentMaster with a mock app pre-configured
 // for testing. The mock provides a protobuf serializer and basic node identity.
@@ -66,7 +66,7 @@ func newTestComponentMaster(nodeID, serverID string) *ComponentMaster {
 		nodeType: "game",
 		serial:   mockSerializer{},
 	}
-	m.Set(app)
+	m.SetApp(app)
 	if m.isServer() {
 		s := &componentMasterServer{componentMasterBase: &m.componentMasterBase}
 		s.initHandlers()

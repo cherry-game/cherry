@@ -14,7 +14,7 @@ import (
 
 type (
 	WSConnector struct {
-		cfacade.Component
+		cfacade.ComponentBase
 		Connector
 		Options
 		upgrade *websocket.Upgrader

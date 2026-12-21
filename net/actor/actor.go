@@ -138,7 +138,7 @@ func (p *Actor) processLocal() {
 			if childActor, foundChild := p.findChildActor(m); foundChild {
 				childActor.PostLocal(m)
 			} else {
-				clog.Warnf("child actor not found. target=%s", m.Target)
+				clog.Warnf("Child actor not found. target=%s", m.Target)
 			}
 		}
 	} else {
@@ -180,7 +180,7 @@ func (p *Actor) processRemote() {
 			if childActor, foundChild := p.findChildActor(m); foundChild {
 				childActor.PostRemote(m)
 			} else {
-				clog.Warnf("child actor not found. target=%s", m.Target)
+				clog.Warnf("Child actor not found. target=%s", m.Target)
 			}
 		}
 	} else {
@@ -210,7 +210,7 @@ func (p *Actor) processTimer() {
 func (p *Actor) findChildActor(m *cfacade.Message) (*Actor, bool) {
 	// If current actor is already a child, stop message processing.
 	if p.path.IsChild() {
-		clog.Warnf("[findChildActor] cannot create child from child. target=%s func=%s",
+		clog.Warnf("Cannot create child from child. target=%s func=%s",
 			m.Target,
 			m.FuncName,
 		)
@@ -237,7 +237,7 @@ func (p *Actor) findChildActor(m *cfacade.Message) (*Actor, bool) {
 func (p *Actor) onInit() {
 	defer func() {
 		if rev := recover(); rev != nil {
-			clog.Errorf("[%s] OnInit panic. err=%v", p.path, rev)
+			clog.Errorf("OnInit panic. path = %s, err=%v", p.path, rev)
 			p.setState(StopState)
 		}
 	}()
@@ -326,7 +326,7 @@ func (p *Actor) Exit() {
 	}
 
 	if clog.PrintLevel(zapcore.DebugLevel) {
-		clog.Debugf("Path = %s", p.path)
+		clog.Debugf("Exit actor. Path = %s", p.path)
 	}
 }
 

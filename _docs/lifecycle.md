@@ -8,7 +8,7 @@
 | 对象 | 定位 | 职责 |
 |---|---|---|
 | `Application` | 进程容器 | 持有组件、ActorSystem、Cluster、Discovery、NetParser |
-| `IComponent` | 进程生命周期组件 | 在进程启动/停止边缘完成装配、初始化、释放与编排，不承载运行期业务状态，也不是可插拔的“插件”语义 |
+| `IComponent` / `IComponentHandler` | 进程生命周期组件（`IComponent` 为运行时句柄，`IComponentHandler` 为生命周期回调） | 在进程启动/停止边缘完成装配、初始化、释放与编排，不承载运行期业务状态，也不是可插拔的“插件”语义 |
 | `Actor` | 运行期状态与执行单元 | 拥有可变状态、串行处理消息，通过消息通信 |
 | `ActorSystem` | 运行期内核 | 创建/停止 Actor，消息与事件分发，定时器 |
 | `Cluster` | 跨节点传输 | NATS 收发、请求/响应、路由 |
@@ -78,7 +78,7 @@ OnRunning: 遍历 startupComponents
 
 ### 2.4 Actor 的创建时机
 
-- `actorSystem` 的 `Set()`（启动时间轮）在 Set 阶段完成；Set 阶段结束后才进入 Init，因此业务组件在 `Init` 中即可创建 Actor / 使用时间轮。
+- `actorSystem` 的 `SetApp()`（启动时间轮）在 Set 阶段完成；Set 阶段结束后才进入 Init，因此业务组件在 `Init` 中即可创建 Actor / 使用时间轮。
 - `actorSystem.OnAfterInit()` 在业务组件 `OnAfterInit()` 之后执行，对每个 `AddActors` 注册的 ActorHandler 执行 `CreateActor`。
 - `CreateActor` 是 `go actor.run()`，**不等待 `OnInit` 完成**。
 - `run()`：`handler.OnInit()` → `WorkerState` → 消息循环；退出时执行 `handler.OnStop()`。
@@ -229,7 +229,7 @@ OnStop：connectors → actorSystem → 业务组件正序 → discovery → clu
 
 | 钩子 | 线程 | 时机 | 典型用途 |
 |---|---|---|---|
-| `Set(app)` | 主协程 | 所有组件 `Init` 之前 | 注入 Application |
+| `SetApp(app)` | 主协程 | 所有组件 `Init` 之前 | 注入 Application |
 | `Init()` | 主协程 | 按注册顺序 | 加载配置、建立连接、发布初始状态 |
 | `OnAfterInit()` | 主协程 | 所有 `Init` 完成之后 | 跨组件装配、启动后台服务 |
 | `OnRunning()` | 主协程 | `running=1` 之后、按注册顺序 | 启动心跳/后台循环；不要阻塞 |

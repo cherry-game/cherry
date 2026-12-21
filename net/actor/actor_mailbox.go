@@ -118,20 +118,12 @@ func (p *mailbox) onStop() {
 // All failures return *ActorInvokeEncodeArgsError.
 func (p *mailbox) encodeArgs(fi *creflect.FuncInfo, index int, m *cfacade.Message) error {
 	if index >= len(fi.InArgs) {
-		return cerror.NewActorInvokeEncodeArgsError(m.FuncName, cerror.Errorf("Index out of bounds. [index = %d, len = %d]",
-			index,
-			len(fi.InArgs),
-		))
+		return cerror.NewActorInvokeEncodeArgsIndexError(m.FuncName, index, len(fi.InArgs))
 	}
 
 	argBytes, ok := m.Args.([]byte)
 	if !ok {
-		return cerror.NewActorInvokeEncodeArgsError(m.FuncName, cerror.Errorf("Args is not []byte. [source = %s, target = %s -> %s, funcType = %v]",
-			m.Source,
-			m.Target,
-			m.FuncName,
-			fi.InArgs,
-		))
+		return cerror.NewActorInvokeEncodeArgsTypeError(m.FuncName, m.Source, m.Target, fi.InArgs)
 	}
 
 	argValue := reflect.New(fi.InArgs[index].Elem()).Interface()

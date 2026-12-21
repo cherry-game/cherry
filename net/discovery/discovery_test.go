@@ -14,7 +14,7 @@ type testDiscoveryComponent struct {
 func (t *testDiscoveryComponent) Mode() string                                   { return t.mode }
 func (t *testDiscoveryComponent) Name() string                                   { return "test" }
 func (t *testDiscoveryComponent) App() cfacade.IApplication                      { return nil }
-func (t *testDiscoveryComponent) Set(cfacade.IApplication)                       {}
+func (t *testDiscoveryComponent) SetApp(cfacade.IApplication)                    {}
 func (t *testDiscoveryComponent) Init()                                          {}
 func (t *testDiscoveryComponent) OnAfterInit()                                   {}
 func (t *testDiscoveryComponent) OnRunning()                                     {}

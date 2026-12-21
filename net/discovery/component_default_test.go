@@ -469,7 +469,7 @@ func TestComponentDefault_ListenerRegisteredDuringNotifyNotCalled(t *testing.T) 
 // the discovery lock, so a listener can update member settings without deadlock.
 func TestComponentDefault_ListenerMayUpdateSetting(t *testing.T) {
 	d := &ComponentDefault{}
-	d.Set(&mockApp{nodeID: "node-1"})
+	d.SetApp(&mockApp{nodeID: "node-1"})
 	d.AddMember(&cproto.Member{
 		NodeID:   "node-1",
 		NodeType: "game",
@@ -552,7 +552,7 @@ func TestComponentDefault_MemberMapConcurrency(t *testing.T) {
 func TestComponentDefault_UpdateSetting(t *testing.T) {
 	d := &ComponentDefault{}
 	app := &mockApp{nodeID: "node-1"}
-	d.Set(app)
+	d.SetApp(app)
 
 	d.AddMember(&cproto.Member{
 		NodeID:   "node-1",
@@ -594,7 +594,7 @@ func TestComponentDefault_UpdateSetting(t *testing.T) {
 func TestComponentDefault_UpdateSettings(t *testing.T) {
 	d := &ComponentDefault{}
 	app := &mockApp{nodeID: "node-1"}
-	d.Set(app)
+	d.SetApp(app)
 
 	d.AddMember(&cproto.Member{
 		NodeID:   "node-1",
@@ -632,7 +632,7 @@ func TestComponentDefault_UpdateSettings(t *testing.T) {
 func TestComponentDefault_UpdateSetting_NoSelf(t *testing.T) {
 	d := &ComponentDefault{}
 	app := &mockApp{nodeID: "node-1"}
-	d.Set(app)
+	d.SetApp(app)
 
 	called := false
 	d.OnUpdateMember(func(m cfacade.IMember) { called = true })

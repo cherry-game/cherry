@@ -107,7 +107,7 @@ func (p *actorTimer) AddSchedule(s ITimerSchedule, fn func()) ITimerHandle {
 	timer.Start()
 
 	if !timer.Scheduled() {
-		clog.Warnf("Build schedule fail. ITimerSchedule = %+v, fn = %+v", s, fn)
+		clog.Warnf("Add schedule fail. ITimerSchedule = %+v, fn = %+v", s, fn)
 		return nil
 	}
 

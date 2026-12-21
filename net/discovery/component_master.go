@@ -64,7 +64,7 @@ func (m *ComponentMaster) Init() {
 		m.client.init()
 	}
 
-	clog.Infof("[init] Discovery = %s is init. [isServer = %v, nodeID = %s]", m.Mode(), isServer, m.App().NodeID())
+	clog.Infof("Init discovery = %s is ok. [isServer = %v, nodeID = %s]", m.Mode(), isServer, m.App().NodeID())
 }
 
 // OnRunning starts the discovery background loops once the application is

@@ -40,7 +40,7 @@ const (
 // The read-only contract is what makes lock-free reads possible: mutating a
 // returned member (including its Settings map) would corrupt shared state.
 type ComponentDefault struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	mutex            sync.RWMutex             // write lock: member updates and listener registration; read lock: notifications
 	memberMap        sync.Map                 // key:nodeID, value:*cproto.Member (immutable after Store)
 	onAddListener    []cfacade.MemberListener // listeners for member add events

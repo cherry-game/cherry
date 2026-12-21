@@ -53,7 +53,7 @@ type (
 	// Failures are cherryError typed values or constant errors:
 	//   ActorInvokeFuncNotFound      — no handler/event registered (use errors.Is)
 	//   *ActorInvokePanicError       — the handler panicked (Value)
-	//   *ActorInvokeEncodeArgsError  — message args could not be decoded (FuncName, Err)
+	//   *ActorInvokeEncodeArgsError  — message args could not be decoded (FuncName, Err) or invalid (Index/Length, Source/Target/ArgsType)
 	//   *ActorInvokeAppNilError      — the owning Application is nil (ActorID, FuncName)
 	// Use errors.As for typed errors and errors.Is for constant errors.
 	//

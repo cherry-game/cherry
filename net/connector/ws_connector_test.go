@@ -21,7 +21,7 @@ func TestWSConnectorAccept(t *testing.T) {
 	addr := ws.listener.Addr().String()
 	client, _, err := websocket.DefaultDialer.Dial("ws://"+addr, nil)
 	if err != nil {
-		t.Fatalf("websocket dial failed: %v", err)
+		t.Fatalf("WebSocket dial failed: %v", err)
 	}
 	defer client.Close()
 

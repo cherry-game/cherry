@@ -56,7 +56,7 @@ type gateTestActorHandler struct {
 }
 
 type gateTestConnector struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	onConnect cfacade.OnConnectFunc
 	started   int32
 }

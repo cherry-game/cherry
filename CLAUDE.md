@@ -67,7 +67,7 @@ cherry is a Go game server framework built on the Actor Model. Understand the co
 
 ## Module Reference
 
-- **facade/** — framework contracts (`IApplication`, `IComponent`, `IActorSystem`, `IActorHandler`, `IEventData`, `IDiscovery`, `ICluster`, `INetParser`, `ISerializer`, `Message`, `ActorPath`). Define interfaces here first, then implement.
+- **facade/** — framework contracts (`IApplication`, `IComponent`, `IComponentHandler`, `IActorSystem`, `IActorHandler`, `IEventData`, `IDiscovery`, `ICluster`, `INetParser`, `ISerializer`, `Message`, `ActorPath`). Define interfaces here first, then implement.
 - **net/actor/** — execution kernel. `CreateActor()` starts a goroutine; `Call()` / `CallWait()` dispatch locally or via Cluster. Defaults live in `NewSystem()`: `callTimeout=3s`, `arrivalTimeOut=100ms`, `executionTimeout=100ms`. Tune with `NewSystem(opts ...Option)` or `AppBuilder.SetActorOptions(...)` (`WithCallTimeout`, `WithArrivalTimeout`, `WithExecutionTimeout`, `WithTimerTick`, `WithTimerHint`).
 - **net/cluster/** — wraps discovery + NATS for cross-node routing: `PublishLocal`, `PublishRemote`, `PublishRemoteType`, `RequestRemote`, `RequestSync`, `RequestReply`, `RawPublish`, `RawRequest`. Subjects are `cherry-{prefix}.{local|remote|remoteType|reply}.{nodeType}.{nodeID}`; the prefix comes from `cluster.nats.prefix` (default `node`).
 - **net/nats/** — `Connect` wrapper with per-connect state (`waiters`, `subs`, reply subject), reconnect/auth/timeout options and optional stats. `RequestSync()` uses a reply subject per connection, not a global one; disconnect clears all waiters. Pools `nats.Msg` and `time.Timer`.

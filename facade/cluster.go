@@ -14,7 +14,7 @@ type (
 	// Register implementations via cherryDiscovery.Register() to make them available
 	// to the application builder.
 	IDiscoveryComponent interface {
-		IComponent
+		IComponentHandler
 		IDiscovery
 	}
 
@@ -55,7 +55,7 @@ type (
 type (
 	// IClusterComponent combines the component lifecycle with cluster messaging capabilities.
 	IClusterComponent interface {
-		IComponent
+		IComponentHandler
 		ICluster
 	}
 

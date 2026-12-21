@@ -35,7 +35,7 @@ func (s *componentMasterServer) init() {
 	s.initHandlers()
 
 	if err := s.connect.Subscribe(s.requestSubject, s.handleMessage); err != nil {
-		clog.Warnf("[subscribe] fail. subject = %s, err = %s", s.requestSubject, err)
+		clog.Warnf("Subscribe fail. subject = %s, err = %s", s.requestSubject, err)
 	}
 }
 
@@ -60,7 +60,7 @@ func (s *componentMasterServer) handleMessage(msg *nats.Msg) {
 	action := msg.Header.Get(actionHeader)
 	handler, found := s.handlers[action]
 	if !found {
-		clog.Warnf("[handleMessage] unknown action. action = %s", action)
+		clog.Warnf("Handle message error. action = %s", action)
 		return
 	}
 
@@ -97,17 +97,17 @@ func (s *componentMasterServer) handleRegisterAction(msg *nats.Msg) {
 	if memberChanged {
 		s.upsertMember(newMember)
 		if err := s.publishAction(actionAdd, msg.Data); err != nil {
-			clog.Warnf("[%s] broadcast add fail. err = %s", actionRegister, err)
+			clog.Warnf("Broadcast add fail. action = %s, err = %s", actionRegister, err)
 		}
 	}
 
 	memberListBytes, err := s.memberList2Bytes()
 	if err != nil {
-		clog.Warnf("[%s] member list marshal fail. err = %s", actionRegister, err)
+		clog.Warnf("Member list marshal fail. err = %s", err)
 		return
 	}
 	if err = s.publishActionTo(actionRegisterReply, newMember.NodeID, memberListBytes); err != nil {
-		clog.Warnf("[%s] reply member list fail. err = %s", actionRegister, err)
+		clog.Warnf("Reply member list fail. action = %s, err = %s", actionRegister, err)
 	}
 }
 
@@ -127,7 +127,7 @@ func (s *componentMasterServer) handleUpdateRequestAction(msg *nats.Msg) {
 
 	s.lastAtMap.Store(member.NodeID, time.Now().UnixMilli())
 	if err := s.publishAction(actionUpdate, msg.Data); err != nil {
-		clog.Warnf("[%s] broadcast update fail. err = %s", actionUpdateRequest, err)
+		clog.Warnf("Broadcast update fail. action = %s, err = %s", actionUpdateRequest, err)
 	}
 }
 
@@ -143,7 +143,7 @@ func (s *componentMasterServer) handleUnregisterRequestAction(msg *nats.Msg) {
 
 	s.RemoveMember(nodeID)
 	if err := s.publishAction(actionRemove, msg.Data); err != nil {
-		clog.Warnf("[%s] broadcast remove fail. err = %s", actionUnregisterRequest, err)
+		clog.Warnf("Broadcast remove fail. action = %s, err = %s", actionUnregisterRequest, err)
 	}
 }
 
@@ -156,7 +156,7 @@ func (s *componentMasterServer) handleHeartbeatAction(msg *nats.Msg) {
 	if !s.updateNodeLastAt(nodeID) {
 		// Unknown client: tell it to send a full registration.
 		if err := s.publishActionTo(actionRegisterRequired, nodeID, nil); err != nil {
-			clog.Warnf("[%s] publish register_required fail. err = %s", actionHeartbeat, err)
+			clog.Warnf("Publish register_required fail. action = %s, err = %s", actionHeartbeat, err)
 		}
 	}
 }
@@ -176,11 +176,11 @@ func (s *componentMasterServer) heartbeatCheck() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			clog.Info("[heartbeatCheck] check is exit.")
+			clog.Info("Heartbeat check is exit.")
 			return
 		case <-ticker.C:
 			if err := s.publishRequest(actionCheckTimeout, nil); err != nil {
-				clog.Warnf("[heartbeatCheck] publish check_timeout fail. err = %s", err)
+				clog.Warnf("Publish check_timeout fail. err = %s", err)
 			}
 		}
 	}
@@ -234,7 +234,7 @@ func (s *componentMasterServer) checkMemberTimeout() {
 	s.memberMap.Range(func(key, value any) bool {
 		protoMember, ok := value.(*cproto.Member)
 		if !ok {
-			clog.Warnf("[checkMemberTimeout] Member type error. Member = %v", value)
+			clog.Warnf("Check member timeout error. Member = %v", value)
 			return true
 		}
 

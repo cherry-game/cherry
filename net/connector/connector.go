@@ -56,7 +56,7 @@ func (p *Connector) Start() {
 	}
 
 	if p.onConnectFunc == nil {
-		panic("onConnectFunc is nil.")
+		panic("On connect function is nil.")
 	}
 
 	go func() {

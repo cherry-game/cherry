@@ -10,7 +10,7 @@ import (
 
 type (
 	TCPConnector struct {
-		cfacade.Component
+		cfacade.ComponentBase
 		Connector
 		Options
 	}

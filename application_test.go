@@ -13,7 +13,7 @@ import (
 )
 
 type orderComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name       string
 	record     func(string)
 	runningCh  chan struct{}
@@ -27,9 +27,9 @@ func newOrderComponent(name string, record func(string), runningCh chan struct{}
 
 func (p *orderComponent) Name() string { return p.name }
 
-func (p *orderComponent) Set(app cfacade.IApplication) {
+func (p *orderComponent) SetApp(app cfacade.IApplication) {
 	p.record(p.name + ":set")
-	p.Component.Set(app)
+	p.ComponentBase.SetApp(app)
 }
 
 func (p *orderComponent) Init()         { p.record(p.name + ":init") }
@@ -246,15 +246,15 @@ func TestComposeComponents_DuplicatePanics(t *testing.T) {
 
 // testConnector is a minimal IConnector recording component lifecycle events.
 type testConnector struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name   string
 	record func(string)
 }
 
 func (p *testConnector) Name() string { return p.name }
-func (p *testConnector) Set(app cfacade.IApplication) {
+func (p *testConnector) SetApp(app cfacade.IApplication) {
 	p.record(p.name + ":set")
-	p.Component.Set(app)
+	p.ComponentBase.SetApp(app)
 }
 func (p *testConnector) Init()         { p.record(p.name + ":init") }
 func (p *testConnector) OnAfterInit()  { p.record(p.name + ":after-init") }
@@ -464,7 +464,7 @@ func (p *earlyTimerActor) OnStop() { close(p.stopped) }
 // earlyActorComponent creates an Actor in Init to reproduce the startup order
 // where custom components are initialized after actorSystem's time wheel starts.
 type earlyActorComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name      string
 	runningCh chan struct{}
 	createFn  func(app cfacade.IApplication)
@@ -571,7 +571,7 @@ func TestStartup_CustomInitCreateActorStartsWithTimeWheel(t *testing.T) {
 }
 
 type registerExtraComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name          string
 	initCalled    bool
 	runningCalled bool
@@ -582,9 +582,9 @@ func (p *registerExtraComponent) Init()        { p.initCalled = true }
 func (p *registerExtraComponent) OnRunning()   { p.runningCalled = true }
 
 type registerDuringInitComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name      string
-	extra     cfacade.IComponent
+	extra     cfacade.IComponentHandler
 	runningCh chan struct{}
 }
 
@@ -695,7 +695,7 @@ func newTestBuilder(mode NodeMode) *AppBuilder {
 
 // recorderComponent records lifecycle events for OnRunning tests.
 type recorderComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	name    string
 	mu      *sync.Mutex
 	events  *[]string
@@ -803,7 +803,7 @@ func (shutdownTestNode) Settings() cfacade.ProfileJSON {
 func (shutdownTestNode) Enabled() bool { return true }
 
 type shutdownSignalComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	runningCh chan struct{}
 }
 
@@ -1013,7 +1013,7 @@ func TestStartup_ExitsWhenShutdownBeforeStartup(t *testing.T) {
 }
 
 type shutdownBlockingOnRunningComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 	entered chan struct{}
 	release chan struct{}
 }
@@ -1091,7 +1091,7 @@ func TestShutdown_StateTransitions(t *testing.T) {
 }
 
 type panicInitComponent struct {
-	cfacade.Component
+	cfacade.ComponentBase
 }
 
 func (p *panicInitComponent) Name() string { return "panic_init" }

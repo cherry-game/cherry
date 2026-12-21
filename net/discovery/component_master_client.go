@@ -334,7 +334,7 @@ func (c *componentMasterClient) clientTicker() {
 	for {
 		select {
 		case <-c.ctx.Done():
-			clog.Info("[clientTicker] Is exit.")
+			clog.Info("Client ticker is exit.")
 			return
 		case <-ticker.C:
 			if c.ctx.Err() != nil {
@@ -361,7 +361,7 @@ func (c *componentMasterClient) sendHeartbeat2Server() {
 func (c *componentMasterClient) sendRegister2Server() {
 	selfMember := c.selfMember()
 	if selfMember == nil {
-		clog.Warnf("[sendRegister2Server] local member is not in the member table. nodeID = %s", c.App().NodeID())
+		clog.Warnf("Send register to server error. nodeID = %s", c.App().NodeID())
 		return
 	}
 

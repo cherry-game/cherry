@@ -16,22 +16,22 @@ import (
 )
 
 type (
-	// System is the Actor system. It also implements cfacade.IComponent so the
-	// Application can register and drive it like any other component.
+	// System is the Actor system. It also implements cfacade.IComponentHandler so
+	// the Application can register and drive it like any other component.
 	System struct {
-		cfacade.Component                         // component base: Set/App/OnBeforeStop
-		actorHandlers     []cfacade.IActorHandler // handlers registered before startup
-		actorMap          *sync.Map               // key:actorID, value:*actor
-		actorEventMap     *sync.Map               // map[string]map[string]int64 => key:eventName, value:map[actorPath]uniqueID
-		wg                *sync.WaitGroup         // wait group
-		lifecycleMu       sync.Mutex              // serializes CreateActor with Stop and guards stopped
-		stopped           bool                    // set by Stop under lifecycleMu; rejects CreateActor afterwards
-		callTimeout       time.Duration           // call timeout
-		arrivalTimeOut    int64                   // message arrival timeout (ms)
-		executionTimeout  int64                   // message execution timeout (ms)
-		timeWheel         *ctimeWheel.TimeWheel   // global timer for all actors
-		timerTick         time.Duration           // time wheel tick, configured before Start
-		timerHint         int                     // time wheel nodeMap pre-alloc hint
+		cfacade.ComponentBase                         // component base: SetApp/App/OnBeforeStop
+		actorHandlers         []cfacade.IActorHandler // handlers registered before startup
+		actorMap              *sync.Map               // key:actorID, value:*actor
+		actorEventMap         *sync.Map               // map[string]map[string]int64 => key:eventName, value:map[actorPath]uniqueID
+		wg                    *sync.WaitGroup         // wait group
+		lifecycleMu           sync.Mutex              // serializes CreateActor with Stop and guards stopped
+		stopped               bool                    // set by Stop under lifecycleMu; rejects CreateActor afterwards
+		callTimeout           time.Duration           // call timeout
+		arrivalTimeOut        int64                   // message arrival timeout (ms)
+		executionTimeout      int64                   // message execution timeout (ms)
+		timeWheel             *ctimeWheel.TimeWheel   // global timer for all actors
+		timerTick             time.Duration           // time wheel tick, configured before Start
+		timerHint             int                     // time wheel nodeMap pre-alloc hint
 	}
 )
 
@@ -55,25 +55,26 @@ func NewSystem(opts ...Option) *System {
 }
 
 // Start attaches the Application and starts the system. Kept for standalone
-// use and tests; the Application drives it through Set + Init instead.
+// use and tests; the Application drives it through SetApp + Init instead.
 func (p *System) Start(app cfacade.IApplication) {
 	if p.App() != nil {
 		return
 	}
 
-	p.Set(app)
+	p.SetApp(app)
 	p.start()
 }
 
-// Set implements cfacade.IComponent. It starts the time wheel as soon as the
-// Application is attached so components initialized before actor_component
+// SetApp implements cfacade.IComponentHandler. It starts the time wheel as soon
+// as the Application is attached so components initialized before actor_component
 // (e.g. in their Init) can already create Actors.
-func (p *System) Set(app cfacade.IApplication) {
-	p.Component.Set(app)
+func (p *System) SetApp(app cfacade.IApplication) {
+	p.ComponentBase.SetApp(app)
 	p.start()
 }
 
-// Init implements cfacade.IComponent. The framework calls Set(app) before Init.
+// Init implements cfacade.IComponentHandler. The framework calls SetApp(app)
+// before Init.
 func (p *System) Init() {
 	p.start()
 }
@@ -87,12 +88,12 @@ func (p *System) start() {
 	p.timeWheel.Start()
 }
 
-// Name implements cfacade.IComponent.
+// Name implements cfacade.IComponentHandler.
 func (p *System) Name() string {
 	return Name
 }
 
-// OnAfterInit implements cfacade.IComponent: create the actors added before startup.
+// OnAfterInit implements cfacade.IComponentHandler: create the actors added before startup.
 func (p *System) OnAfterInit() {
 	for _, actor := range p.actorHandlers {
 		if _, errCode := p.CreateActor(actor.AliasID(), actor); ccode.IsFail(errCode) {
@@ -101,7 +102,7 @@ func (p *System) OnAfterInit() {
 	}
 }
 
-// OnStop implements cfacade.IComponent.
+// OnStop implements cfacade.IComponentHandler.
 func (p *System) OnStop() {
 	p.Stop()
 }
@@ -137,7 +138,7 @@ func (p *System) Stop() {
 			cutils.Try(func() {
 				actor.Exit()
 			}, func(err string) {
-				clog.Warnf("[OnStop] - [actorID = %s, err = %s]", actor.path, err)
+				clog.Warnf("Actor System Stop warn.[actorID = %s, err = %s]", actor.path, err)
 			})
 		}
 		return true

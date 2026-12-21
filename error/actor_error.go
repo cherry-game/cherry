@@ -46,18 +46,30 @@ func (e *ActorInvokeAppNilError) Error() string {
 }
 
 // ActorInvokeEncodeArgsError reports a message argument decode failure.
-// The underlying decode error is reachable through errors.Is/errors.As.
+// Depending on the failure kind, either Err (serializer decode error,
+// reachable through errors.Is/errors.As), Index/Length (argument index out of
+// bounds) or Source/Target/ArgsType (Args is not []byte) carries the context.
 type ActorInvokeEncodeArgsError struct {
 	FuncName string
-	Err      error // underlying decode error, may be nil
+	Index    int    // out-of-bounds argument index
+	Length   int    // number of handler input arguments
+	Source   string // message source path (Args type mismatch)
+	Target   string // message target path (Args type mismatch)
+	ArgsType string // handler input argument types (Args type mismatch)
+	Err      error  // underlying decode error, may be nil
 }
 
 func (e *ActorInvokeEncodeArgsError) Error() string {
-	if e.Err != nil {
+	switch {
+	case e.Err != nil:
 		return fmt.Sprintf("Actor invoke args encode failed: func=%s, err=%v", e.FuncName, e.Err)
+	case e.ArgsType != "":
+		return fmt.Sprintf("Actor invoke args is not []byte. [func=%s, source=%s, target=%s, argType=%s]",
+			e.FuncName, e.Source, e.Target, e.ArgsType)
+	default:
+		return fmt.Sprintf("Actor invoke args index out of bounds. [func=%s, index=%d, len=%d]",
+			e.FuncName, e.Index, e.Length)
 	}
-
-	return fmt.Sprintf("Actor invoke args encode failed: func=%s", e.FuncName)
 }
 
 func (e *ActorInvokeEncodeArgsError) Unwrap() error {
@@ -100,7 +112,25 @@ func NewActorInvokeAppNilError(actorID, funcName string) error {
 	return &ActorInvokeAppNilError{ActorID: actorID, FuncName: funcName}
 }
 
-// NewActorInvokeEncodeArgsError creates an ActorInvokeEncodeArgsError.
+// NewActorInvokeEncodeArgsError creates an ActorInvokeEncodeArgsError wrapping
+// an underlying decode error (reachable through Unwrap).
 func NewActorInvokeEncodeArgsError(funcName string, err error) error {
 	return &ActorInvokeEncodeArgsError{FuncName: funcName, Err: err}
+}
+
+// NewActorInvokeEncodeArgsIndexError creates an ActorInvokeEncodeArgsError for
+// an out-of-bounds argument index.
+func NewActorInvokeEncodeArgsIndexError(funcName string, index, length int) error {
+	return &ActorInvokeEncodeArgsError{FuncName: funcName, Index: index, Length: length}
+}
+
+// NewActorInvokeEncodeArgsTypeError creates an ActorInvokeEncodeArgsError for
+// a message Args value that is not []byte.
+func NewActorInvokeEncodeArgsTypeError(funcName, source, target string, argsType any) error {
+	return &ActorInvokeEncodeArgsError{
+		FuncName: funcName,
+		Source:   source,
+		Target:   target,
+		ArgsType: fmt.Sprintf("%v", argsType),
+	}
 }

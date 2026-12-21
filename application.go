@@ -3,7 +3,6 @@ package cherry
 import (
 	"os"
 	"os/signal"
-	"slices"
 	"sync/atomic"
 	"syscall"
 
@@ -36,21 +35,21 @@ type (
 
 	Application struct {
 		cfacade.INode
-		isFrontend          bool                        // is frontend node
-		nodeMode            NodeMode                    // node mode
-		startTime           ctime.CherryTime            // application start time
-		state               atomic.Int32                // lifecycle state (appStateInit etc.)
-		dieChan             chan bool                   // closed when application shuts down
-		onStartupFn         []func()                    // startup hooks executed after OnAfterInit
-		onShutdownFn        []func()                    // shutdown hooks executed before component stop
-		customComponents    []cfacade.IComponent        // developer-registered components (Find)
-		startupComponents   []cfacade.IComponent        // composed by AppBuilder: Set/Init/OnAfterInit/OnRunning order
-		shutdownComponents  []cfacade.IComponent        // composed by AppBuilder: OnBeforeStop/OnStop order
-		serializer          cfacade.ISerializer         // serializer
-		discovery           cfacade.IDiscoveryComponent // discovery component
-		cluster             cfacade.IClusterComponent   // cluster component
-		actorSystem         *cactor.System              // actor system (also a component)
-		netParser           cfacade.INetParser          // net packet parser
+		isFrontend         bool                        // is frontend node
+		nodeMode           NodeMode                    // node mode
+		startTime          ctime.CherryTime            // application start time
+		state              atomic.Int32                // lifecycle state (appStateInit etc.)
+		dieChan            chan bool                   // closed when application shuts down
+		onStartupFn        []func()                    // startup hooks executed after OnAfterInit
+		onShutdownFn       []func()                    // shutdown hooks executed before component stop
+		customComponents   []cfacade.IComponentHandler // developer-registered components (Find)
+		startupComponents  []cfacade.IComponentHandler // composed by AppBuilder: SetApp/Init/OnAfterInit/OnRunning order
+		shutdownComponents []cfacade.IComponentHandler // composed by AppBuilder: OnBeforeStop/OnStop order
+		serializer         cfacade.ISerializer         // serializer
+		discovery          cfacade.IDiscoveryComponent // discovery component
+		cluster            cfacade.IClusterComponent   // cluster component
+		actorSystem        *cactor.System              // actor system (also a component)
+		netParser          cfacade.INetParser          // net packet parser
 	}
 )
 
@@ -108,7 +107,7 @@ func (a *Application) DieChan() chan bool {
 // Register adds custom components before Startup. Duplicate names are checked
 // by AppBuilder when composing lifecycle lists. It is main-thread startup code:
 // calls once Startup has begun or while the application is running are ignored.
-func (a *Application) Register(components ...cfacade.IComponent) {
+func (a *Application) Register(components ...cfacade.IComponentHandler) {
 	if a.state.Load() != appStateInit {
 		clog.Errorf("[Register] components can only be registered before Startup.")
 		return
@@ -160,7 +159,11 @@ func (a *Application) Remove(name string) cfacade.IComponent {
 
 // All returns a copy of custom components in registration order.
 func (a *Application) All() []cfacade.IComponent {
-	return slices.Clone(a.customComponents)
+	components := make([]cfacade.IComponent, len(a.customComponents))
+	for i, c := range a.customComponents {
+		components[i] = c
+	}
+	return components
 }
 
 // OnStartup registers startup callbacks before Startup. Callbacks run after
@@ -256,9 +259,9 @@ func (a *Application) Startup() {
 
 	select {
 	case <-a.dieChan:
-		clog.Info("invoke shutdown().")
+		clog.Info("Invoke shutdown().")
 	case s := <-sg:
-		clog.Infof("receive shutdown signal = %v.", s)
+		clog.Infof("Receive shutdown signal = %v.", s)
 	}
 
 	// stop status
@@ -327,15 +330,15 @@ func (a *Application) StartTime() string {
 
 // Component lifecycle hooks in execution order.
 
-func (a *Application) setComponent(c cfacade.IComponent) {
+func (a *Application) setComponent(c cfacade.IComponentHandler) {
 	if c == nil {
 		return
 	}
-	c.Set(a)
+	c.SetApp(a)
 	clog.Infof("[component = %s] is added.", c.Name())
 }
 
-func (a *Application) initComponent(c cfacade.IComponent) {
+func (a *Application) initComponent(c cfacade.IComponentHandler) {
 	if c == nil {
 		return
 	}
@@ -343,7 +346,7 @@ func (a *Application) initComponent(c cfacade.IComponent) {
 	c.Init()
 }
 
-func (a *Application) afterInitComponent(c cfacade.IComponent) {
+func (a *Application) afterInitComponent(c cfacade.IComponentHandler) {
 	if c == nil {
 		return
 	}
@@ -351,7 +354,7 @@ func (a *Application) afterInitComponent(c cfacade.IComponent) {
 	c.OnAfterInit()
 }
 
-func (a *Application) runningComponent(c cfacade.IComponent) {
+func (a *Application) runningComponent(c cfacade.IComponentHandler) {
 	if c == nil {
 		return
 	}
@@ -359,7 +362,7 @@ func (a *Application) runningComponent(c cfacade.IComponent) {
 	c.OnRunning()
 }
 
-func (a *Application) beforeStopComponent(c cfacade.IComponent) {
+func (a *Application) beforeStopComponent(c cfacade.IComponentHandler) {
 	if c == nil {
 		return
 	}
@@ -371,7 +374,7 @@ func (a *Application) beforeStopComponent(c cfacade.IComponent) {
 	})
 }
 
-func (a *Application) stopComponent(c cfacade.IComponent) {
+func (a *Application) stopComponent(c cfacade.IComponentHandler) {
 	cutils.Try(func() {
 		clog.Infof("[component = %s] -> OnStop().", c.Name())
 		c.OnStop()

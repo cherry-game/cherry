@@ -171,11 +171,11 @@ discovery.OnRemoveMember(func(member IMember) {
 
 ### 方式一：直接实现 IDiscoveryComponent
 
-`Register()` 接收的是 `IDiscoveryComponent`（即 `IComponent + IDiscovery`）。嵌入 `cfacade.Component` 可获得 `Name/Set/Init/OnRunning/OnStop` 等生命周期方法的默认实现，只需再实现 `IDiscovery` 的方法：
+`Register()` 接收的是 `IDiscoveryComponent`（即 `IComponentHandler + IDiscovery`）。嵌入 `cfacade.ComponentBase` 可获得 `Name/SetApp/Init/OnRunning/OnStop` 等生命周期方法的默认实现，只需再实现 `IDiscovery` 的方法：
 
 ```go
 type MyDiscovery struct {
-    cfacade.Component
+    cfacade.ComponentBase
 }
 
 func (m *MyDiscovery) Mode() string { return "my-mode" }

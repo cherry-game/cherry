@@ -260,7 +260,7 @@ func (*clusterNilTestApp) Cluster() cfacade.ICluster { return nil }
 // when Cluster is nil.
 func TestCallCrossNodeNilCluster(t *testing.T) {
 	system := NewSystem()
-	system.Set(&clusterNilTestApp{})
+	system.SetApp(&clusterNilTestApp{})
 
 	if code := system.Call("node1.actorA", "node2.actorB", "fn", nil); code != ccode.ActorPublishRemoteError {
 		t.Fatalf("Call code = %d, want %d", code, ccode.ActorPublishRemoteError)
@@ -271,7 +271,7 @@ func TestCallCrossNodeNilCluster(t *testing.T) {
 // when Cluster is nil.
 func TestCallWaitCrossNodeNilCluster(t *testing.T) {
 	system := NewSystem()
-	system.Set(&clusterNilTestApp{})
+	system.SetApp(&clusterNilTestApp{})
 
 	if code := system.CallWait("node1.actorA", "node2.actorB", "fn", nil, nil); code != ccode.RPCRemoteExecuteError {
 		t.Fatalf("CallWait code = %d, want %d", code, ccode.RPCRemoteExecuteError)
@@ -282,7 +282,7 @@ func TestCallWaitCrossNodeNilCluster(t *testing.T) {
 // Cluster is nil.
 func TestCallTypeNilCluster(t *testing.T) {
 	system := NewSystem()
-	system.Set(&clusterNilTestApp{})
+	system.SetApp(&clusterNilTestApp{})
 
 	if code := system.CallType("game", "actorB", "fn", nil); code != ccode.ActorPublishRemoteError {
 		t.Fatalf("CallType code = %d, want %d", code, ccode.ActorPublishRemoteError)

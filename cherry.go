@@ -84,20 +84,20 @@ func (p *AppBuilder) composeComponents() {
 	p.addShutdownComponents(p.discovery, p.cluster)
 }
 
-func (p *AppBuilder) addStartupComponents(components ...cfacade.IComponent) {
+func (p *AppBuilder) addStartupComponents(components ...cfacade.IComponentHandler) {
 	for _, c := range components {
 		p.startupComponents = appendUniqueComponent(p.startupComponents, c)
 	}
 }
 
-func (p *AppBuilder) addShutdownComponents(components ...cfacade.IComponent) {
+func (p *AppBuilder) addShutdownComponents(components ...cfacade.IComponentHandler) {
 	for _, c := range components {
 		p.shutdownComponents = appendUniqueComponent(p.shutdownComponents, c)
 	}
 }
 
 // appendUniqueComponent appends c when its name is valid and unused.
-func appendUniqueComponent(components []cfacade.IComponent, c cfacade.IComponent) []cfacade.IComponent {
+func appendUniqueComponent(components []cfacade.IComponentHandler, c cfacade.IComponentHandler) []cfacade.IComponentHandler {
 	if c == nil {
 		return components
 	}
@@ -115,13 +115,13 @@ func appendUniqueComponent(components []cfacade.IComponent, c cfacade.IComponent
 }
 
 // parserConnectors returns parser connectors as components.
-func (p *AppBuilder) parserConnectors() []cfacade.IComponent {
+func (p *AppBuilder) parserConnectors() []cfacade.IComponentHandler {
 	if p.netParser == nil {
 		return nil
 	}
 
 	connectors := p.netParser.Connectors()
-	components := make([]cfacade.IComponent, len(connectors))
+	components := make([]cfacade.IComponentHandler, len(connectors))
 	for i, connector := range connectors {
 		components[i] = connector
 	}

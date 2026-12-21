@@ -14,7 +14,7 @@ import "net"
 // Listening is driven by the component lifecycle: implementations start
 // accepting in OnRunning (non-blocking) and stop the listener in OnStop.
 type IConnector interface {
-	IComponent
+	IComponentHandler
 	OnConnect(fn OnConnectFunc) // register a callback invoked for each new connection
 }
 

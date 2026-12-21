@@ -22,7 +22,7 @@ const (
 
 type (
 	Component struct {
-		cfacade.Component
+		cfacade.ComponentBase
 		natsSubjects
 		prefix                string         // cluster prefix
 		localSubject          string         // local subject
@@ -91,7 +91,7 @@ func (p *Component) OnStop() {
 func (p *Component) loadNatsConfig() {
 	natsConfig := cprofile.GetConfig("cluster").GetConfig("nats")
 	if natsConfig.LastError() != nil {
-		panic("Cluster->nats config not found.")
+		panic("Load Nats config fail. [err = " + natsConfig.LastError().Error() + "]")
 	}
 
 	p.prefix = natsConfig.GetString("prefix", "node")

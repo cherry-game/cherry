@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	cerror "github.com/cherry-game/cherry/error"
 	cfacade "github.com/cherry-game/cherry/facade"
 	clog "github.com/cherry-game/cherry/logger"
 	cnats "github.com/cherry-game/cherry/net/nats"
@@ -164,7 +165,7 @@ func (m *componentMasterBase) publishRequest(action string, payload []byte) erro
 
 func (m *componentMasterBase) publishOn(subject, action, targetNodeID string, payload []byte) error {
 	if m.publisher == nil {
-		return fmt.Errorf("discovery connect is not connected")
+		return cerror.Errorf("Discovery connect is not connected. subject = %s, action = %s", subject, action)
 	}
 
 	msg := &nats.Msg{
@@ -198,12 +199,12 @@ func (m *componentMasterBase) publishPayload(action string, payload []byte, requ
 func (m *componentMasterBase) publishNodeIDAction(action, nodeID string, request bool) {
 	nodeBytes, err := m.NodeID2Bytes(nodeID)
 	if err != nil {
-		clog.Warnf("[publishNodeIDAction] NodeID2Bytes error. action = %s, err = %s", action, err)
+		clog.Warnf("Publish nodeID action error. action = %s, err = %s", action, err)
 		return
 	}
 
 	if err = m.publishPayload(action, nodeBytes, request); err != nil {
-		clog.Warnf("[publishNodeIDAction] Publish fail. action = %s, err = %s", action, err)
+		clog.Warnf("Publish nodeID action error. action = %s, err = %s", action, err)
 	}
 }
 
@@ -216,12 +217,12 @@ func (m *componentMasterBase) publishMember(action string, member *cproto.Member
 
 	memberBytes, err := m.member2Bytes(member)
 	if err != nil {
-		clog.Warnf("[%s] member marshal error. err = %s", action, err)
+		clog.Warnf("Publish member error. action = %s, err = %s", action, err)
 		return
 	}
 
 	if err = m.publishPayload(action, memberBytes, request); err != nil {
-		clog.Warnf("[%s] publish fail. server = %s, err = %s", action, m.serverID, err)
+		clog.Warnf("Publish member error. action = %s, err = %s", action, err)
 	}
 }
 
@@ -245,7 +246,12 @@ func (m *componentMasterBase) resolveHeartbeatInterval() time.Duration {
 		if intervalSec < 1 {
 			intervalSec = 1
 		}
-		clog.Warnf("[init] heartbeat interval is too large for the timeout; adjusted. [interval = %ds, adjusted = %ds, timeout = %ds]", configuredSec, intervalSec, timeoutSec)
+
+		clog.Warnf("Initialize heartbeat interval is too large for the timeout; adjusted. [interval = %ds, adjusted = %ds, timeout = %ds]",
+			configuredSec,
+			intervalSec,
+			timeoutSec,
+		)
 	}
 
 	return time.Duration(intervalSec) * time.Second
@@ -274,7 +280,7 @@ func (m *componentMasterBase) bytes2Member(data []byte) (*cproto.Member, error) 
 	}
 
 	if member.NodeID == "" || member.NodeType == "" {
-		return nil, fmt.Errorf("invalid member: nodeID or nodeType is empty")
+		return nil, cerror.Error("invalid member: nodeID or nodeType is empty")
 	}
 
 	return member, nil
@@ -285,7 +291,7 @@ func (m *componentMasterBase) bytes2Member(data []byte) (*cproto.Member, error) 
 func (m *componentMasterBase) decodeMember(data []byte, action string) (*cproto.Member, bool) {
 	member, err := m.bytes2Member(data)
 	if err != nil {
-		clog.Warnf("[%s] bytes to member error. err = %s", action, err)
+		clog.Warnf("Bytes to member error. action = %s, err = %s", action, err)
 		return nil, false
 	}
 
