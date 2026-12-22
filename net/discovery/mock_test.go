@@ -1,6 +1,7 @@
 package cherryDiscovery
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,8 @@ type mockApp struct {
 	settings  cfacade.ProfileJSON
 	isRunning bool
 	serial    cfacade.ISerializer
+	shutdowns atomic.Int32
+	cluster   cfacade.ICluster
 }
 
 func (a *mockApp) NodeID() string                        { return a.nodeID }
@@ -43,17 +46,35 @@ func (a *mockApp) All() []cfacade.IComponent             { return nil }
 func (a *mockApp) OnStartup(...func())                   {}
 func (a *mockApp) OnShutdown(...func())                  {}
 func (a *mockApp) Startup()                              {}
-func (a *mockApp) Shutdown()                             {}
+func (a *mockApp) Shutdown()                             { a.shutdowns.Add(1) }
 func (a *mockApp) Discovery() cfacade.IDiscovery         { return nil }
-func (a *mockApp) Cluster() cfacade.ICluster             { return nil }
+func (a *mockApp) Cluster() cfacade.ICluster             { return a.cluster }
 func (a *mockApp) ActorSystem() cfacade.IActorSystem     { return nil }
 func (a *mockApp) Address() string                       { return "" }
 func (a *mockApp) Enabled() bool                         { return true }
 
+// mockCluster is a minimal cfacade.ICluster recording Close calls.
+type mockCluster struct {
+	closeCalls atomic.Int32
+}
+
+func (c *mockCluster) Mode() string                                     { return "mock" }
+func (c *mockCluster) PublishLocal(string, *cfacade.Message) error      { return nil }
+func (c *mockCluster) PublishRemote(string, *cfacade.Message) error     { return nil }
+func (c *mockCluster) PublishRemoteType(string, *cfacade.Message) error { return nil }
+func (c *mockCluster) RequestRemote(string, *cfacade.Message, ...time.Duration) ([]byte, error) {
+	return nil, nil
+}
+func (c *mockCluster) RequestSync(string, []byte, ...time.Duration) ([]byte, error) { return nil, nil }
+func (c *mockCluster) RequestReply(string, string, []byte) error                    { return nil }
+func (c *mockCluster) RawPublish(string, []byte) error                              { return nil }
+func (c *mockCluster) RawRequest(string, []byte, ...time.Duration) ([]byte, error)  { return nil, nil }
+func (c *mockCluster) Close()                                                       { c.closeCalls.Add(1) }
+
 // newTestComponentMaster creates a ComponentMaster with a mock app pre-configured
 // for testing. The mock provides a protobuf serializer and basic node identity.
-// publisher is left nil so tests that trigger publish (e.g. UpdateSetting) hit
-// publishOn's nil-publisher guard instead of panicking.
+// publisher is left nil so tests that trigger publish hit the nil-publisher
+// guard instead of panicking.
 func newTestComponentMaster(nodeID, serverID string) *ComponentMaster {
 	m := &ComponentMaster{
 		componentMasterBase: componentMasterBase{
@@ -69,13 +90,10 @@ func newTestComponentMaster(nodeID, serverID string) *ComponentMaster {
 	m.SetApp(app)
 	if m.isServer() {
 		s := &componentMasterServer{componentMasterBase: &m.componentMasterBase}
-		s.initHandlers()
+		s.setup()
 		m.server = s
 	} else {
-		c := &componentMasterClient{componentMasterBase: &m.componentMasterBase, removalGrace: 3 * time.Second}
-		// Tests use this helper as a registered client state for handler actions.
-		c.registered.Store(true)
-		c.initHandlers()
+		c := &componentMasterClient{componentMasterBase: &m.componentMasterBase}
 		m.client = c
 	}
 	return m

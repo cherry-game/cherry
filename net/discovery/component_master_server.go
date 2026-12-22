@@ -1,7 +1,7 @@
 package cherryDiscovery
 
 import (
-	"sync"
+	"strconv"
 	"time"
 
 	clog "github.com/cherry-game/cherry/logger"
@@ -13,71 +13,220 @@ import (
 
 // --- Server role ---
 //
-// componentMasterServer holds the server role state and handlers. It embeds
+// componentMasterServer holds the server role state. It embeds
 // componentMasterBase for shared configuration, publishing and member helpers.
 //
-// The server is the single membership writer: it handles client register /
-// update_request / unregister_request / heartbeat requests, evicts timed-out
-// members and broadcasts add / update / remove to all nodes.
+// The server is the single membership writer. All state is owned by one run
+// goroutine: the request-subject subscription callback only feeds an internal
+// inbox channel, and the run loop also runs a local timeout ticker. Membership
+// changes are batched and broadcast as a full snapshot (actionSnapshot) with the
+// server epoch and a monotonically increasing revision header (starting at 1).
 type componentMasterServer struct {
 	*componentMasterBase
-	lastAtMap sync.Map                       // key:nodeID, value:int64 (heartbeat timestamps)
-	handlers  map[string]func(msg *nats.Msg) // action -> handler, built in init
+	states            map[string]*nodeState // key:nodeID (heartbeat timestamp + current client instance ID; run loop only)
+	inbox             chan *nats.Msg        // client request inbox drained by the run loop
+	wake              chan struct{}         // signals a local member change (server UpdateSetting)
+	revision          uint64                // snapshot revision, starts at 1 and increments on membership changes (run loop only)
+	dirty             bool                  // membership changed since the last snapshot (run loop only)
+	snapshotRequested bool                  // a register was processed: always broadcast a snapshot (run loop only)
+}
+
+// nodeState tracks per-node liveness and identity on the server. The server
+// state is owned by the run loop, so no synchronization is needed.
+type nodeState struct {
+	lastAt     int64  // last heartbeat timestamp (ms)
+	instanceID string // current client instance ID
+}
+
+const (
+	serverInboxSize    = 1024        // buffered client request channel drained by the run loop
+	serverTimeoutCheck = time.Second // local interval for scanning timed-out members
+)
+
+// setup prepares the server's internal state. It is called from init and by
+// test helpers that drive the handlers directly.
+func (s *componentMasterServer) setup() {
+	if s.states == nil {
+		s.states = make(map[string]*nodeState)
+	}
+	if s.revision == 0 {
+		s.revision = 1
+	}
+	if s.inbox == nil {
+		s.inbox = make(chan *nats.Msg, serverInboxSize)
+	}
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
 }
 
 // init initializes the server role state with a fresh boot epoch (stored on
-// the shared base and attached to every message the server publishes), then
-// builds the action handler table and subscribes to the request subject so
-// every client request and the internal check_timeout reach the server's
-// single callback in order.
+// the shared base and attached to every message the server publishes), sets up
+// the internal channels and subscribes to the request subject. The subscription
+// callback only enqueues messages; processing happens in the run loop.
 func (s *componentMasterServer) init() {
+	s.setup()
 	s.serverEpoch = nuid.Next()
-	s.initHandlers()
 
 	if err := s.connect.Subscribe(s.requestSubject, s.handleMessage); err != nil {
 		clog.Warnf("Subscribe fail. subject = %s, err = %s", s.requestSubject, err)
 	}
 }
 
-// initHandlers builds the actions handled by the server role.
-func (s *componentMasterServer) initHandlers() {
-	s.handlers = map[string]func(msg *nats.Msg){
-		actionRegister:          s.handleRegisterAction,
-		actionUpdateRequest:     s.handleUpdateRequestAction,
-		actionUnregisterRequest: s.handleUnregisterRequestAction,
-		actionHeartbeat:         s.handleHeartbeatAction,
-		actionCheckTimeout:      s.handleCheckTimeoutAction,
-	}
-}
-
-// handleMessage dispatches one incoming request-subject message to the server
-// action handler. Unknown actions log a warning.
+// handleMessage is the request-subject subscription callback: it only enqueues
+// the message into the internal inbox consumed by the run loop.
 func (s *componentMasterServer) handleMessage(msg *nats.Msg) {
 	if msg == nil {
 		return
 	}
 
-	action := msg.Header.Get(actionHeader)
-	handler, found := s.handlers[action]
-	if !found {
-		clog.Warnf("Handle message error. action = %s", action)
+	select {
+	case s.inbox <- msg:
+	case <-s.ctx.Done():
+	}
+}
+
+// start launches the server run loop.
+func (s *componentMasterServer) start() {
+	go s.run()
+}
+
+// onStop notifies clients that the discovery server is shutting down so they
+// stop heartbeats and retry register until a server is available again.
+func (s *componentMasterServer) onStop() {
+	if s.publisher == nil {
 		return
 	}
 
-	handler(msg)
+	if err := s.publish(s.newMessage(s.eventSubject, actionServerOffline, nil)); err != nil {
+		clog.Warnf("Publish server offline fail. err = %s", err)
+	}
 }
 
-// start launches the server background loop (timeout scanning).
-func (s *componentMasterServer) start() {
-	go s.heartbeatCheck()
+// run is the single goroutine owning the server state. It processes inbox
+// messages and the local timeout ticker, batches membership changes and
+// broadcasts one full snapshot after each batch.
+func (s *componentMasterServer) run() {
+	ticker := time.NewTicker(serverTimeoutCheck)
+	defer ticker.Stop()
+
+	// Broadcast the initial snapshot (revision 1) so clients observe the new
+	// server epoch.
+	s.broadcastSnapshot()
+	s.dirty = false
+	s.snapshotRequested = false
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			clog.Info("Server run loop is exit.")
+			return
+		case msg := <-s.inbox:
+			s.process(msg)
+		case <-s.wake:
+			s.dirty = true
+		case <-ticker.C:
+			s.checkMemberTimeout()
+		}
+
+		s.drainInbox()
+		s.flushSnapshot()
+	}
 }
 
-// sendUpdateMember broadcasts a local settings change to all nodes.
-func (s *componentMasterServer) sendUpdateMember(member *cproto.Member) {
-	s.publishMember(actionUpdate, member, false)
+// drainInbox processes all messages currently queued without blocking.
+func (s *componentMasterServer) drainInbox() {
+	for {
+		select {
+		case msg := <-s.inbox:
+			s.process(msg)
+		default:
+			return
+		}
+	}
 }
 
-func (s *componentMasterServer) handleRegisterAction(msg *nats.Msg) {
+// flushSnapshot broadcasts a snapshot when membership changed or a register
+// was processed, then clears the pending flags.
+func (s *componentMasterServer) flushSnapshot() {
+	if !s.dirty && !s.snapshotRequested {
+		return
+	}
+
+	s.broadcastSnapshot()
+	s.dirty = false
+	s.snapshotRequested = false
+}
+
+// process dispatches one client request message to its handler.
+func (s *componentMasterServer) process(msg *nats.Msg) {
+	if msg == nil {
+		return
+	}
+
+	action := msg.Header.Get(actionHeader)
+	switch action {
+	case actionRegister:
+		s.handleRegister(msg)
+	case actionHeartbeat:
+		s.handleHeartbeat(msg)
+	case actionUpdate:
+		s.handleUpdate(msg)
+	case actionUnregister:
+		s.handleUnregister(msg)
+	default:
+		clog.Warnf("Handle message error. action = %s", action)
+	}
+}
+
+// broadcastSnapshot publishes the full member table on the event subject with
+// the server epoch and revision headers. The revision increments only when
+// membership actually changed (dirty).
+func (s *componentMasterServer) broadcastSnapshot() {
+	if s.publisher == nil {
+		return
+	}
+
+	if s.dirty {
+		s.revision++
+	}
+
+	memberListBytes, err := s.memberList2Bytes()
+	if err != nil {
+		clog.Warnf("Member list marshal fail. err = %s", err)
+		return
+	}
+
+	msg := s.newMessage(s.eventSubject, actionSnapshot, memberListBytes)
+	msg.Header.Set(revisionHeader, strconv.FormatUint(s.revision, 10))
+	if err = s.publish(msg); err != nil {
+		clog.Warnf("Publish snapshot fail. err = %s", err)
+	}
+}
+
+// wakeBroadcast signals the run loop to broadcast the current member table.
+func (s *componentMasterServer) wakeBroadcast() {
+	if s.wake == nil {
+		return
+	}
+
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// state returns the node state for nodeID, creating it when missing.
+func (s *componentMasterServer) state(nodeID string) *nodeState {
+	st, found := s.states[nodeID]
+	if !found {
+		st = &nodeState{}
+		s.states[nodeID] = st
+	}
+	return st
+}
+
+func (s *componentMasterServer) handleRegister(msg *nats.Msg) {
 	newMember, ok := s.decodeMember(msg.Data, actionRegister)
 	if !ok {
 		return
@@ -88,31 +237,61 @@ func (s *componentMasterServer) handleRegisterAction(msg *nats.Msg) {
 		return
 	}
 
-	// Initialize heartbeat timestamp to now so the new member isn't
-	// immediately considered timed out.
-	s.lastAtMap.Store(newMember.NodeID, time.Now().UnixMilli())
+	now := time.Now().UnixMilli()
+	inst := msg.Header.Get(instanceHeader)
+	st := s.state(newMember.NodeID)
 
-	existing, found := s.GetProtoMember(newMember.NodeID)
-	memberChanged := !found || !proto.Equal(existing, newMember)
-	if memberChanged {
+	// A different instance registering the same nodeID takes over the node:
+	// kick the old instance and replace the member.
+	if inst != "" && st.instanceID != "" && st.instanceID != inst {
+		s.publishKick(newMember.NodeID, st.instanceID)
+		s.RemoveMember(newMember.NodeID)
+		st = s.state(newMember.NodeID)
+		st.instanceID = inst
+		st.lastAt = now
 		s.upsertMember(newMember)
-		if err := s.publishAction(actionAdd, msg.Data); err != nil {
-			clog.Warnf("Broadcast add fail. action = %s, err = %s", actionRegister, err)
+		s.dirty = true
+	} else {
+		if inst != "" {
+			st.instanceID = inst
+		}
+
+		// Initialize heartbeat timestamp to now so the new member isn't
+		// immediately considered timed out.
+		st.lastAt = now
+
+		existing, found := s.GetProtoMember(newMember.NodeID)
+		if !found || !proto.Equal(existing, newMember) {
+			s.upsertMember(newMember)
+			s.dirty = true
 		}
 	}
 
-	memberListBytes, err := s.memberList2Bytes()
-	if err != nil {
-		clog.Warnf("Member list marshal fail. err = %s", err)
-		return
-	}
-	if err = s.publishActionTo(actionRegisterReply, newMember.NodeID, memberListBytes); err != nil {
-		clog.Warnf("Reply member list fail. action = %s, err = %s", actionRegister, err)
-	}
+	// Always broadcast a snapshot so the registering client gets confirmation.
+	s.snapshotRequested = true
 }
 
-func (s *componentMasterServer) handleUpdateRequestAction(msg *nats.Msg) {
-	member, ok := s.decodeMember(msg.Data, actionUpdateRequest)
+func (s *componentMasterServer) handleHeartbeat(msg *nats.Msg) {
+	nodeID, ok := s.decodeNodeID(msg.Data, actionHeartbeat)
+	if !ok {
+		return
+	}
+
+	if s.rejectStaleInstance(nodeID, msg.Header.Get(instanceHeader)) {
+		return
+	}
+
+	// Unknown nodes are ignored; clients re-register after a server restart
+	// when they observe the new epoch.
+	if _, found := s.GetProtoMember(nodeID); !found {
+		return
+	}
+
+	s.state(nodeID).lastAt = time.Now().UnixMilli()
+}
+
+func (s *componentMasterServer) handleUpdate(msg *nats.Msg) {
+	member, ok := s.decodeMember(msg.Data, actionUpdate)
 	if !ok {
 		return
 	}
@@ -121,18 +300,20 @@ func (s *componentMasterServer) handleUpdateRequestAction(msg *nats.Msg) {
 		return
 	}
 
+	if s.rejectStaleInstance(member.NodeID, msg.Header.Get(instanceHeader)) {
+		return
+	}
+
 	if !s.ComponentDefault.UpdateMember(member) {
 		return
 	}
 
-	s.lastAtMap.Store(member.NodeID, time.Now().UnixMilli())
-	if err := s.publishAction(actionUpdate, msg.Data); err != nil {
-		clog.Warnf("Broadcast update fail. action = %s, err = %s", actionUpdateRequest, err)
-	}
+	s.state(member.NodeID).lastAt = time.Now().UnixMilli()
+	s.dirty = true
 }
 
-func (s *componentMasterServer) handleUnregisterRequestAction(msg *nats.Msg) {
-	nodeID, ok := s.decodeNodeID(msg.Data, actionUnregisterRequest)
+func (s *componentMasterServer) handleUnregister(msg *nats.Msg) {
+	nodeID, ok := s.decodeNodeID(msg.Data, actionUnregister)
 	if !ok {
 		return
 	}
@@ -141,96 +322,56 @@ func (s *componentMasterServer) handleUnregisterRequestAction(msg *nats.Msg) {
 		return
 	}
 
-	s.RemoveMember(nodeID)
-	if err := s.publishAction(actionRemove, msg.Data); err != nil {
-		clog.Warnf("Broadcast remove fail. action = %s, err = %s", actionUnregisterRequest, err)
-	}
-}
-
-func (s *componentMasterServer) handleHeartbeatAction(msg *nats.Msg) {
-	nodeID, ok := s.decodeNodeID(msg.Data, actionHeartbeat)
-	if !ok {
+	if s.rejectStaleInstance(nodeID, msg.Header.Get(instanceHeader)) {
 		return
 	}
 
-	if !s.updateNodeLastAt(nodeID) {
-		// Unknown client: tell it to send a full registration.
-		if err := s.publishActionTo(actionRegisterRequired, nodeID, nil); err != nil {
-			clog.Warnf("Publish register_required fail. action = %s, err = %s", actionHeartbeat, err)
-		}
-	}
+	s.RemoveMember(nodeID)
+	s.dirty = true
 }
 
-func (s *componentMasterServer) handleCheckTimeoutAction(_ *nats.Msg) {
-	s.checkMemberTimeout()
-}
-
-// heartbeatCheck runs on the server node: every second it publishes a
-// check_timeout action on the discovery subject. The server's single
-// subscription callback performs the actual scan, so timeout removals are
-// serialized with register/update/unregister/heartbeat processing.
-func (s *componentMasterServer) heartbeatCheck() {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-s.ctx.Done():
-			clog.Info("Heartbeat check is exit.")
-			return
-		case <-ticker.C:
-			if err := s.publishRequest(actionCheckTimeout, nil); err != nil {
-				clog.Warnf("Publish check_timeout fail. err = %s", err)
-			}
-		}
-	}
-}
-
-// touchAndCheckMemberTimeout reports whether the given member's latest heartbeat
-// timestamp has exceeded its configured heartbeat timeout. A member with no
-// recorded timestamp is touched with nowMillis (side effect) and not evicted
-// this round.
-func (s *componentMasterServer) touchAndCheckMemberTimeout(protoMember *cproto.Member, nowMillis int64) bool {
-	value, found := s.lastAtMap.Load(protoMember.NodeID)
-	if !found {
-		s.lastAtMap.Store(protoMember.NodeID, nowMillis)
-		// The member may have been removed concurrently; drop the timestamp
-		// instead of leaving an entry that would never be cleaned up.
-		if _, ok := s.GetProtoMember(protoMember.NodeID); !ok {
-			s.lastAtMap.Delete(protoMember.NodeID)
-		}
+// rejectStaleInstance reports whether a client request comes from a stale
+// instance of nodeID (the nodeID is now owned by a newer instance). The stale
+// instance is kicked again and the request must be ignored. A missing header or
+// missing record is not considered stale.
+func (s *componentMasterServer) rejectStaleInstance(nodeID, inst string) bool {
+	if inst == "" {
 		return false
 	}
 
-	lastAtMillis, ok := value.(int64)
-	if !ok {
-		s.lastAtMap.Store(protoMember.NodeID, nowMillis)
+	st := s.states[nodeID]
+	if st == nil || st.instanceID == "" || st.instanceID == inst {
 		return false
 	}
 
-	return lastAtMillis+protoMember.HeartbeatTimeout < nowMillis
+	s.publishKick(nodeID, inst)
+	return true
 }
 
-// isNodeTimeout looks up the member and delegates to touchAndCheckMemberTimeout.
-func (s *componentMasterServer) isNodeTimeout(nodeID string, nowMillis int64) bool {
-	member, found := s.GetProtoMember(nodeID)
-	if !found {
-		return false
+// publishKick tells the given client instance that nodeID has been taken over
+// by a newer instance; only the targeted node and instance act on it.
+func (s *componentMasterServer) publishKick(nodeID, instanceID string) {
+	if s.publisher == nil {
+		return
 	}
 
-	return s.touchAndCheckMemberTimeout(member, nowMillis)
+	msg := s.newMessage(s.eventSubject, actionKick, nil)
+	msg.Header.Set(targetHeader, nodeID)
+	msg.Header.Set(instanceHeader, instanceID)
+	if err := s.publish(msg); err != nil {
+		clog.Warnf("Publish kick fail. nodeID = %s, err = %s", nodeID, err)
+	}
 }
 
 // checkMemberTimeout scans all known members and evicts those whose last
-// heartbeat timestamp exceeds their configured heartbeat timeout. The local
-// node is never evicted. Each candidate is re-checked right before removal as
-// a defensive guard for direct/concurrent callers (production calls are
-// serialized by the single discovery subscription callback).
+// heartbeat timestamp exceeds their configured heartbeat timeout. A member
+// without a recorded timestamp is treated as just seen and not evicted this
+// round. The local node is never evicted.
 func (s *componentMasterServer) checkMemberTimeout() {
 	now := time.Now().UnixMilli()
 	selfNodeID := s.App().NodeID()
 
-	var timeoutNodeIDS []string
+	var timeoutNodeIDs []string
 	s.memberMap.Range(func(key, value any) bool {
 		protoMember, ok := value.(*cproto.Member)
 		if !ok {
@@ -242,49 +383,28 @@ func (s *componentMasterServer) checkMemberTimeout() {
 			return true
 		}
 
-		if s.touchAndCheckMemberTimeout(protoMember, now) {
-			timeoutNodeIDS = append(timeoutNodeIDS, protoMember.NodeID)
+		st := s.state(protoMember.NodeID)
+		if st.lastAt == 0 {
+			st.lastAt = now
+			return true
+		}
+
+		if st.lastAt+protoMember.HeartbeatTimeout < now {
+			timeoutNodeIDs = append(timeoutNodeIDs, protoMember.NodeID)
 		}
 
 		return true
 	})
 
-	for _, nodeID := range timeoutNodeIDS {
-		if !s.isNodeTimeout(nodeID, time.Now().UnixMilli()) {
-			continue
-		}
-
+	for _, nodeID := range timeoutNodeIDs {
 		s.RemoveMember(nodeID)
-		s.sendRemove(nodeID)
+		s.dirty = true
 	}
 }
 
-// updateNodeLastAt records a heartbeat timestamp outside the immutable member
-// entry, so frequent heartbeats do not clone members or take the write lock.
-// Returns false when the member is unknown.
-//
-// The timestamp is stored before the existence check: a concurrent RemoveMember
-// deletes both the member and its timestamp, but it may run between an existence
-// check and the store. Re-checking after the store and dropping the timestamp if
-// the member is gone closes that window.
-func (s *componentMasterServer) updateNodeLastAt(nodeID string) bool {
-	s.lastAtMap.Store(nodeID, time.Now().UnixMilli())
-
-	if _, found := s.GetProtoMember(nodeID); !found {
-		s.lastAtMap.Delete(nodeID)
-		return false
-	}
-
-	return true
-}
-
-// RemoveMember deletes the member and its heartbeat timestamp.
+// RemoveMember deletes the member along with its heartbeat timestamp and
+// instance ID.
 func (s *componentMasterServer) RemoveMember(nodeID string) {
-	s.lastAtMap.Delete(nodeID)
+	delete(s.states, nodeID)
 	s.ComponentDefault.RemoveMember(nodeID)
-}
-
-// sendRemove broadcasts a removal event from the server.
-func (s *componentMasterServer) sendRemove(nodeID string) {
-	s.publishNodeIDAction(actionRemove, nodeID, false)
 }

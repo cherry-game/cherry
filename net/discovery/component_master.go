@@ -16,31 +16,45 @@ import (
 // Protocol overview:
 //  1. Start the single server node first.
 //  2. Subjects under cherry.<prefix>.discovery.<serverID>:
-//     - .event: subscribed by all nodes; carries server broadcasts, register_reply
-//     snapshots and register_required hints.
+//     - .event: subscribed by all clients; carries server snapshot and kick
+//     broadcasts.
 //     - .request: subscribed by the server only; carries client requests
-//     (register/update_request/unregister_request/heartbeat) and the server
-//     internal check_timeout. Clients never see each other's requests.
-//     The server subscribes only to .request, so every client request and the
-//     internal check_timeout are handled by one subscription callback in order;
-//     the server never receives its own .event broadcasts.
-//  3. Clients send register / update_request / unregister_request / heartbeat
-//     requests to the server. The server is the single writer for membership: it
-//     applies changes and broadcasts add / update / remove, and sends targeted
-//     register_reply (full member snapshot) / register_required messages on the
-//     event subject using the target_node_id header.
-//  4. Clients periodically send heartbeats on the request subject; the server
-//     publishes a check_timeout action there to evict timed-out members and
-//     broadcasts remove on the event subject.
-//  5. Clients send an unregister_request on shutdown.
-//  6. The server tags every published message with a server_epoch header. When a
-//     client observes a new epoch (server restart), the next snapshot reconcile
-//     defers removing snapshot-absent members for a grace period (3x heartbeat
-//     interval) so re-registering nodes are not removed.
+//     (register / heartbeat / update / unregister). Clients never see each
+//     other's requests.
+//  3. Clients send register / heartbeat / update / unregister requests to the
+//     server. The server owns all membership state in a single run loop: the
+//     NATS subscription callback only feeds an internal inbox channel, and the
+//     run loop also runs a local timeout ticker. Member changes are batched and
+//     broadcast as a full snapshot (MemberList) carrying the server_epoch and a
+//     monotonically increasing revision header (starting at 1 per server epoch).
+//  4. A snapshot broadcast is issued on every membership change and whenever a
+//     register request is processed (so the registering client gets a snapshot
+//     confirmation). Clients replace their local table from the authoritative
+//     snapshot: members are upserted and members absent from the snapshot are
+//     removed (except self).
+//  5. On graceful server shutdown the server broadcasts a server_offline notice:
+//     clients mark themselves unregistered (heartbeats stop) and retry register
+//     until a server answers with a snapshot again.
+//  6. Server restart handling: the server generates a fresh server_epoch at
+//     init. When a client observes a new epoch it keeps old members during a
+//     grace period (3x heartbeat interval) and prunes those still absent from
+//     the latest snapshot after the deadline, avoiding false OnRemoveMember
+//     notifications while peers re-register. Snapshots with an older or equal
+//     revision in the same epoch are skipped.
+//  7. Client instance identity: clients tag every request with a unique
+//     instance_id header. If a different instance registers an existing nodeID,
+//     the server kicks the old instance (targeted kick on the event subject
+//     carrying target_node_id + old instance_id), replaces the member and
+//     ignores stale heartbeat/update/unregister requests from the old instance.
+//     The kicked client stops its ticker, ignores further server messages and
+//     sends no more requests (it does not shut the application down); it clears
+//     its local member table and closes the discovery and cluster NATS
+//     connections so it can no longer exchange cross-node messages. On stop it
+//     skips unregister.
 //
 // The local node's member lives in memberMap under app.NodeID(); there is no
 // separate copy. ctx/cancel control the lifecycle of background goroutines
-// (ticker, heartbeat check).
+// (server run loop, client ticker).
 type ComponentMaster struct {
 	componentMasterBase
 	server *componentMasterServer // server role, non-nil only on the server node
@@ -49,8 +63,8 @@ type ComponentMaster struct {
 
 // Init sets up the discovery component: loads local member info, runs the
 // shared initialization sequence (subjects, context, heartbeat interval), then
-// creates the role (server or client) and runs its init (role state, action
-// handlers and subscription). Background loops are started later by OnRunning.
+// creates the role (server or client) and runs its init (role state and
+// subscription). Background loops are started later by OnRunning.
 func (m *ComponentMaster) Init() {
 	m.loadThisMember()
 	m.componentMasterBase.init()
@@ -68,7 +82,8 @@ func (m *ComponentMaster) Init() {
 }
 
 // OnRunning starts the discovery background loops once the application is
-// running: the server starts timeout checking, clients start heartbeat/register.
+// running: the server starts its single run loop, clients start the
+// register/heartbeat ticker.
 func (m *ComponentMaster) OnRunning() {
 	if m.server != nil {
 		m.server.start()
@@ -80,20 +95,24 @@ func (m *ComponentMaster) OnRunning() {
 }
 
 // OnStop performs a graceful shutdown: background loops are cancelled first,
-// then clients send an unregister request before the NATS connection closes.
+// then clients (unless kicked) send an unregister request before the NATS
+// connection closes.
 func (m *ComponentMaster) OnStop() {
 	if m.cancel != nil {
 		m.cancel()
 	}
 
+	if m.server != nil {
+		m.server.onStop()
+	}
 	if m.client != nil {
-		m.client.onStop()
+		m.client.stop()
 	}
 
 	if m.connect != nil {
-		// Publish is async: flush pending messages (e.g. unregister_request)
-		// to the NATS server before closing the connection. A timeout just
-		// means we stop waiting and close anyway.
+		// Publish is async: flush pending messages (e.g. unregister) to the
+		// NATS server before closing the connection. A timeout just means we
+		// stop waiting and close anyway.
 		_ = m.connect.FlushTimeout(time.Second)
 		m.connect.Close()
 	}
@@ -116,12 +135,11 @@ func (m *ComponentMaster) UpdateSettings(setting map[string]string) {
 // sendUpdateMember notifies the cluster of a local settings change via the
 // active role.
 func (m *ComponentMaster) sendUpdateMember() {
-	member := m.selfMember()
 	if m.server != nil {
-		m.server.sendUpdateMember(member)
+		m.server.wakeBroadcast()
 		return
 	}
 	if m.client != nil {
-		m.client.sendUpdateMember(member)
+		m.client.sendUpdateMember(m.selfMember())
 	}
 }

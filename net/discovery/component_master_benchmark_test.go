@@ -2,6 +2,7 @@ package cherryDiscovery
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,14 +11,12 @@ import (
 )
 
 type publishRecorder struct {
-	eventSubject    string
-	total           int
-	adds            int
-	updates         int
-	removes         int
-	registerReplies int
-	registerReq     int
-	wrongSubjects   int
+	eventSubject  string
+	total         int
+	snapshots     int
+	kicks         int
+	wrongSubjects int
+	lastRevision  uint64
 }
 
 func (r *publishRecorder) PublishMsg(msg *nats.Msg) error {
@@ -27,16 +26,13 @@ func (r *publishRecorder) PublishMsg(msg *nats.Msg) error {
 	}
 
 	switch msg.Header.Get(actionHeader) {
-	case actionAdd:
-		r.adds++
-	case actionUpdate:
-		r.updates++
-	case actionRemove:
-		r.removes++
-	case actionRegisterReply:
-		r.registerReplies++
-	case actionRegisterRequired:
-		r.registerReq++
+	case actionSnapshot:
+		r.snapshots++
+		if rev, err := strconv.ParseUint(msg.Header.Get(revisionHeader), 10, 64); err == nil {
+			r.lastRevision = rev
+		}
+	case actionKick:
+		r.kicks++
 	}
 	return nil
 }
@@ -48,7 +44,7 @@ func masterRegisterMsg(t *testing.T, m *ComponentMaster, member *cproto.Member) 
 	if err != nil {
 		t.Fatalf("member2Bytes failed: err = %v", err)
 	}
-	return newActionMsg(actionRegister, data)
+	return newInstanceActionMsg(actionRegister, "inst-"+member.NodeID, data)
 }
 
 func masterNodeIDMsg(t *testing.T, m *ComponentMaster, action, nodeID string) *nats.Msg {
@@ -58,18 +54,18 @@ func masterNodeIDMsg(t *testing.T, m *ComponentMaster, action, nodeID string) *n
 	if err != nil {
 		t.Fatalf("NodeID2Bytes failed: err = %v", err)
 	}
-	return newActionMsg(action, data)
+	return newInstanceActionMsg(action, "inst-"+nodeID, data)
 }
 
 // TestComponentMaster_Handles1000Clients simulates one server serving 1000
-// discovery workers: register, heartbeat, settings update, check_timeout and
-// unregister, verifying the authoritative member table stays correct.
+// discovery clients: batched register, heartbeat, settings update, timeout and
+// unregister, verifying the authoritative member table and snapshot revisions.
 func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	const clients = 1000
 
 	m := newTestComponentMaster("master-1", "master-1")
-	m.eventSubject = "cherry.node.discovery.master-1.event"
-	m.requestSubject = "cherry.node.discovery.master-1.request"
+	m.eventSubject = testEventSubject
+	m.requestSubject = testRequestSubject
 	rec := &publishRecorder{eventSubject: m.eventSubject}
 	m.publisher = rec
 
@@ -79,48 +75,57 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 		HeartbeatTimeout: 3000,
 		Settings:         map[string]string{},
 	})
+	server := asServer(t, m)
+	server.serverEpoch = "epoch-bench"
 
 	start := time.Now()
 	for i := 0; i < clients; i++ {
 		nodeID := fmt.Sprintf("client-%04d", i)
-		asServer(t, m).handleMessage(masterRegisterMsg(t, m, &cproto.Member{
+		server.process(masterRegisterMsg(t, m, &cproto.Member{
 			NodeID:           nodeID,
 			NodeType:         "game",
 			HeartbeatTimeout: 3000,
 			Settings:         map[string]string{},
 		}))
 	}
+	server.flushSnapshot()
 	registerElapsed := time.Since(start)
 
 	if got := len(m.Map()); got != clients+1 {
 		t.Fatalf("member count = %d, want %d", got, clients+1)
 	}
-	if rec.adds != clients {
-		t.Fatalf("add broadcasts = %d, want %d", rec.adds, clients)
+	if rec.snapshots != 1 {
+		t.Fatalf("snapshot broadcasts = %d, want 1 batched snapshot", rec.snapshots)
 	}
-	if rec.registerReplies != clients {
-		t.Fatalf("register replies = %d, want %d", rec.registerReplies, clients)
+	if rec.lastRevision != 2 {
+		t.Fatalf("snapshot revision = %d, want 2", rec.lastRevision)
 	}
 
 	// All 1000 clients send heartbeats; server refreshes their timestamps.
 	for i := 0; i < clients; i++ {
 		nodeID := fmt.Sprintf("client-%04d", i)
-		asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, nodeID))
+		server.process(masterNodeIDMsg(t, m, actionHeartbeat, nodeID))
 	}
+	server.flushSnapshot()
 
 	// Fresh heartbeats must not be evicted by a timeout scan.
-	asServer(t, m).handleMessage(newActionMsg(actionCheckTimeout, nil))
+	server.checkMemberTimeout()
+	server.flushSnapshot()
 	if got := len(m.Map()); got != clients+1 {
-		t.Fatalf("member count after fresh check_timeout = %d, want %d", got, clients+1)
+		t.Fatalf("member count after fresh timeout scan = %d, want %d", got, clients+1)
+	}
+	if rec.snapshots != 1 {
+		t.Fatalf("heartbeats and fresh timeout scan must not broadcast, snapshots = %d", rec.snapshots)
 	}
 
-	// Unknown heartbeat asks only that node to re-register.
-	asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionHeartbeat, "unknown-node"))
-	if rec.registerReq != 1 {
-		t.Fatalf("register_required broadcasts = %d, want 1", rec.registerReq)
+	// Unknown heartbeat is ignored without publishing.
+	server.process(masterNodeIDMsg(t, m, actionHeartbeat, "unknown-node"))
+	server.flushSnapshot()
+	if rec.snapshots != 1 {
+		t.Fatalf("unknown heartbeat must not broadcast, snapshots = %d", rec.snapshots)
 	}
 
-	// Settings update request refreshes the member and lastAtMap.
+	// Settings update refreshes the member and node state lastAt.
 	updateData, err := m.member2Bytes(&cproto.Member{
 		NodeID:           "client-0000",
 		NodeType:         "game",
@@ -130,36 +135,40 @@ func TestComponentMaster_Handles1000Clients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("member2Bytes failed: err = %v", err)
 	}
-	asServer(t, m).lastAtMap.Store("client-0000", int64(1))
-	asServer(t, m).handleMessage(newActionMsg(actionUpdateRequest, updateData))
+	server.states["client-0000"].lastAt = 1
+	server.process(newInstanceActionMsg(actionUpdate, "inst-client-0000", updateData))
+	server.flushSnapshot()
 
 	member, ok := m.GetMember("client-0000")
 	if !ok || member.GetSettings()["region"] != "eu" {
-		t.Fatal("update_request did not update the member")
+		t.Fatal("update did not update the member")
 	}
-	if ts, ok := asServer(t, m).lastAtMap.Load("client-0000"); !ok {
-		t.Fatal("update_request did not refresh lastAtMap")
-	} else if v, ok := ts.(int64); !ok || v <= 1 {
-		t.Fatalf("lastAtMap not refreshed: %v", ts)
+	if st := server.states["client-0000"]; st == nil || st.lastAt <= 1 {
+		t.Fatalf("node state lastAt not refreshed: %+v", st)
 	}
-	if rec.updates != 1 {
-		t.Fatalf("update broadcasts = %d, want 1", rec.updates)
+	if rec.snapshots != 2 || rec.lastRevision != 3 {
+		t.Fatalf("update snapshots = %d, revision = %d, want 2/3", rec.snapshots, rec.lastRevision)
 	}
 
-	// Unregister removes the member and broadcasts remove.
-	asServer(t, m).handleMessage(masterNodeIDMsg(t, m, actionUnregisterRequest, "client-0001"))
+	// Unregister removes the member and broadcasts a snapshot.
+	server.process(masterNodeIDMsg(t, m, actionUnregister, "client-0001"))
+	server.flushSnapshot()
 	if _, ok := m.GetMember("client-0001"); ok {
-		t.Fatal("unregister_request did not remove the member")
+		t.Fatal("unregister did not remove the member")
 	}
-	if rec.removes != 1 {
-		t.Fatalf("remove broadcasts = %d, want 1", rec.removes)
+	if rec.snapshots != 3 || rec.lastRevision != 4 {
+		t.Fatalf("unregister snapshots = %d, revision = %d, want 3/4", rec.snapshots, rec.lastRevision)
 	}
 
-	// Expired heartbeat is evicted by check_timeout.
-	asServer(t, m).lastAtMap.Store("client-0002", time.Now().UnixMilli()-10000)
-	asServer(t, m).handleMessage(newActionMsg(actionCheckTimeout, nil))
+	// Expired heartbeat is evicted by the timeout scan.
+	server.states["client-0002"].lastAt = time.Now().UnixMilli() - 10000
+	server.checkMemberTimeout()
+	server.flushSnapshot()
 	if _, ok := m.GetMember("client-0002"); ok {
 		t.Fatal("timed out client was not evicted")
+	}
+	if rec.snapshots != 4 || rec.lastRevision != 5 {
+		t.Fatalf("timeout snapshots = %d, revision = %d, want 4/5", rec.snapshots, rec.lastRevision)
 	}
 
 	wantMembers := clients + 1 - 2 // remove client-0001 and timeout client-0002

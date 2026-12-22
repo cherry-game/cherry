@@ -98,12 +98,12 @@ OnRunning: 遍历 startupComponents
 **nats 模式（小规模集群）**
 - 定位：单 server 的 server/client 发现，适合小规模集群；server 是单点，没有选举/故障转移。
 - 前提：NATS 稳定、客户端连接不中断；NATS core 为 at-most-once，断线/重连期间的事件不会重放。
-- client 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿到完整成员表；优雅下线仍会先广播 remove。运行期丢失的 remove 事件（NATS at-most-once）不会重放。
-- `Init()`：加载 `cluster.nats` 配置、建立两个 NATS 连接、订阅 reply subject，并把 self 加入本地成员表。
-- server：`Init()` 中订阅 `.request`（register / update_request / unregister_request / heartbeat / check_timeout）；`OnRunning()` 中启动 `heartbeatCheck`。
-- client：`Init()` 中订阅 `.event`；`OnRunning()` 中启动 `clientTicker`，ticker 不再轮询 `Running()`。
+- client 启动后会先发送一次全量注册再进入心跳，因此崩溃后在心跳超时内重启也能拿到完整成员表；优雅下线仍会先发送 unregister。运行期丢失的快照事件（NATS at-most-once）由后续成员变化触发的全量 snapshot 覆盖收敛。
+- `Init()`：加载 `cluster.nats` 配置、建立两个 NATS 连接、按角色订阅 subject，并把 self 加入本地成员表。
+- server：`Init()` 中订阅 `.request`（register / heartbeat / update / unregister）；`OnRunning()` 中启动单个 `run()` 循环——订阅回调只把请求投递到内部 inbox，循环同时驱动本地超时 ticker，成员变化批量合并后广播全量 `snapshot`（Header 带 `server_epoch` + 递增 `revision`）。
+- client：`Init()` 中订阅 `.event`；`OnRunning()` 中启动 `clientTicker`，ticker 不再轮询 `Running()`；以 server 的全量 snapshot 整表收敛，server 重启（`server_epoch` 变化）时进入宽限期，到期后按最新 snapshot 裁剪仍缺席的成员。
 - 心跳间隔可配（`cluster_heartbeat_interval`，默认 1s），server 超时默认 3s（`cluster_heartbeat_timeout`）。
-- server 的心跳时间保存在进程内 `lastAtMap`，不在成员对象里（`Member` 不再有 `LastAt`）。
+- server 的心跳时间与当前实例 ID 保存在 run loop 独占的 `states`（nodeID → nodeState）里，不在成员对象里（`Member` 不再有 `LastAt`）。
 
 **etcd 模式**
 - 独立模块 `components/etcd`，不会自动注册；业务必须在 `Application.Startup()` 之前手动：
@@ -192,7 +192,7 @@ OnStop：connectors → actorSystem → 业务组件正序 → discovery → clu
 ```
 
 - connectors 最先停止，前端先停止接入，确保关停期间不再有新用户在线。
-- nats client 的 discovery 在 `OnStop` 中先广播 `remove` 并 flush，再关闭连接；崩溃节点仍由 server 心跳超时移除。
+- nats client 的 discovery 在 `OnStop` 中先发送 `unregister` 并 flush，再关闭连接；崩溃节点仍由 server 心跳超时移除（广播 snapshot）。
 - actorSystem.OnStop 会停止时间轮、Exit 所有 Actor 并等待它们退出；它在 connectors 之后、业务组件之前停止。
 
 ### 4.2 关闭期说明

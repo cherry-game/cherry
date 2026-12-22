@@ -16,34 +16,32 @@ import (
 
 // Discovery subject formats.
 const (
-	baseSubjectFormat    = "cherry.%s.discovery.%s"
 	eventSubjectFormat   = "cherry.%s.discovery.%s.event"
 	requestSubjectFormat = "cherry.%s.discovery.%s.request"
 )
 
 // Discovery message headers.
 const (
-	actionHeader = "action"         // NATS header key carrying the action name
-	targetHeader = "target_node_id" // optional NATS header key limiting an action to one node
-	epochHeader  = "server_epoch"   // server boot epoch attached to every message the server publishes
+	actionHeader   = "action"         // NATS header key carrying the action name
+	targetHeader   = "target_node_id" // header key targeting an action to one node (kick)
+	epochHeader    = "server_epoch"   // server boot epoch attached to every message the server publishes
+	instanceHeader = "instance_id"    // client process instance ID carried by client requests (server kick target)
+	revisionHeader = "revision"       // monotonically increasing snapshot revision (uint64)
 )
 
 // Client -> server request actions.
 const (
-	actionRegister          = "register"           // register or refresh the client's member info
-	actionHeartbeat         = "heartbeat"          // client liveness heartbeat
-	actionUpdateRequest     = "update_request"     // client asks the server to update its member settings
-	actionUnregisterRequest = "unregister_request" // client asks the server to remove it
+	actionRegister   = "register"   // register or refresh the client's member info
+	actionHeartbeat  = "heartbeat"  // client liveness heartbeat
+	actionUpdate     = "update"     // client asks the server to update its member settings
+	actionUnregister = "unregister" // client asks the server to remove it
 )
 
-// Server -> node actions and server-internal actions.
+// Server -> client broadcast actions.
 const (
-	actionAdd              = "add"               // a member was added or its registration changed
-	actionUpdate           = "update"            // a member's settings changed
-	actionRemove           = "remove"            // a member was removed
-	actionRegisterReply    = "register_reply"    // full member list snapshot for the registering client
-	actionRegisterRequired = "register_required" // ask an unknown client to register again
-	actionCheckTimeout     = "check_timeout"     // trigger a serialized timeout scan on the server
+	actionSnapshot      = "snapshot"       // full member table snapshot (server_epoch + revision headers)
+	actionKick          = "kick"           // ask an old client instance to exit (duplicate node ID)
+	actionServerOffline = "server_offline" // graceful server shutdown notice; clients stop heartbeats and re-register
 )
 
 // natsPublisher is the minimal publish dependency used by discovery. The real
@@ -63,6 +61,7 @@ type componentMasterBase struct {
 	heartbeatInterval time.Duration      // client heartbeat interval (configurable)
 	serverID          string             // the designated server node ID from config (master_node_id)
 	serverEpoch       string             // server boot epoch (generated at server init; "" on clients)
+	instanceID        string             // client process instance ID (generated at client init; "" on server)
 	ctx               context.Context    // lifecycle context for background goroutines
 	cancel            context.CancelFunc // cancel func
 	connect           *cnats.Connect     // NATS connect for subscribe/lifecycle
@@ -85,15 +84,6 @@ func (m *componentMasterBase) selfMember() *cproto.Member {
 
 func (m *componentMasterBase) isServer() bool {
 	return m.App().NodeID() == m.serverID
-}
-
-func (m *componentMasterBase) isClient() bool {
-	return !m.isServer()
-}
-
-// buildSubject formats the discovery base subject from prefix and serverID.
-func (m *componentMasterBase) buildSubject() string {
-	return fmt.Sprintf(baseSubjectFormat, m.prefix, m.serverID)
 }
 
 // buildEventSubject formats the event subject subscribed by all nodes.
@@ -142,88 +132,39 @@ func (m *componentMasterBase) loadThisMember() {
 	m.publisher = m.connect
 
 	// Register self in the local member table. The timeout scan skips self, so
-	// no lastAtMap entry is needed for the local node.
+	// no node state entry is needed for the local node.
 	m.ComponentDefault.AddMember(NewMemberWithApp(m.App()))
 }
 
-// publishAction publishes a payload on the event subject with the action
-// carried in the NATS message header.
-func (m *componentMasterBase) publishAction(action string, payload []byte) error {
-	return m.publishOn(m.eventSubject, action, "", payload)
-}
-
-// publishActionTo publishes an action targeted at one node on the event
-// subject. All nodes receive it; only the target node handles it.
-func (m *componentMasterBase) publishActionTo(action, targetNodeID string, payload []byte) error {
-	return m.publishOn(m.eventSubject, action, targetNodeID, payload)
-}
-
-// publishRequest publishes a request on the server-only request subject.
-func (m *componentMasterBase) publishRequest(action string, payload []byte) error {
-	return m.publishOn(m.requestSubject, action, "", payload)
-}
-
-func (m *componentMasterBase) publishOn(subject, action, targetNodeID string, payload []byte) error {
-	if m.publisher == nil {
-		return cerror.Errorf("Discovery connect is not connected. subject = %s, action = %s", subject, action)
-	}
-
+// newMessage builds a discovery message for subject/action. It attaches the
+// client instance_id header (on clients) and the server_epoch header (on the
+// server); callers may add extra headers (target, revision) afterwards.
+func (m *componentMasterBase) newMessage(subject, action string, payload []byte) *nats.Msg {
 	msg := &nats.Msg{
 		Subject: subject,
 		Header:  nats.Header{},
 		Data:    payload,
 	}
 	msg.Header.Set(actionHeader, action)
-	if targetNodeID != "" {
-		msg.Header.Set(targetHeader, targetNodeID)
+	if m.instanceID != "" {
+		msg.Header.Set(instanceHeader, m.instanceID)
 	}
 	if m.serverEpoch != "" {
 		msg.Header.Set(epochHeader, m.serverEpoch)
 	}
+	return msg
+}
+
+// publish sends msg through the configured publisher.
+func (m *componentMasterBase) publish(msg *nats.Msg) error {
+	if m.publisher == nil {
+		return cerror.Errorf("Discovery connect is not connected. subject = %s, action = %s",
+			msg.Subject,
+			msg.Header.Get(actionHeader),
+		)
+	}
 
 	return m.publisher.PublishMsg(msg)
-}
-
-// publishPayload publishes payload with action on the request subject when
-// request is true, otherwise on the event subject.
-func (m *componentMasterBase) publishPayload(action string, payload []byte, request bool) error {
-	if request {
-		return m.publishRequest(action, payload)
-	}
-	return m.publishAction(action, payload)
-}
-
-// publishNodeIDAction publishes a NodeID payload with the given action.
-// request selects the server-only request subject; otherwise the event subject
-// is used.
-func (m *componentMasterBase) publishNodeIDAction(action, nodeID string, request bool) {
-	nodeBytes, err := m.NodeID2Bytes(nodeID)
-	if err != nil {
-		clog.Warnf("Publish nodeID action error. action = %s, err = %s", action, err)
-		return
-	}
-
-	if err = m.publishPayload(action, nodeBytes, request); err != nil {
-		clog.Warnf("Publish nodeID action error. action = %s, err = %s", action, err)
-	}
-}
-
-// publishMember publishes a member payload with the given action. request
-// selects the server-only request subject; otherwise the event subject is used.
-func (m *componentMasterBase) publishMember(action string, member *cproto.Member, request bool) {
-	if member == nil {
-		return
-	}
-
-	memberBytes, err := m.member2Bytes(member)
-	if err != nil {
-		clog.Warnf("Publish member error. action = %s, err = %s", action, err)
-		return
-	}
-
-	if err = m.publishPayload(action, memberBytes, request); err != nil {
-		clog.Warnf("Publish member error. action = %s, err = %s", action, err)
-	}
 }
 
 // isTargetedToMe reports whether msg's target_node_id header addresses this node.

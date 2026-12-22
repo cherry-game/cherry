@@ -5,71 +5,66 @@ import (
 	"sync/atomic"
 	"time"
 
+	cstring "github.com/cherry-game/cherry/extend/string"
 	clog "github.com/cherry-game/cherry/logger"
 	cproto "github.com/cherry-game/cherry/net/proto"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 )
 
 // --- Client role ---
 //
-// componentMasterClient holds the client role state and handlers. It embeds
+// componentMasterClient holds the client role state. It embeds
 // componentMasterBase for shared configuration, publishing and member helpers.
 //
-// A client registers with the server, sends heartbeats, applies membership
-// snapshots/broadcasts and defers removals after a server restart (server epoch
-// change) for a grace period.
+// A client registers with the server, sends heartbeats and settings updates,
+// and applies full member snapshots from the server. When the server epoch
+// changes (server restart), snapshot-absent members are kept during a grace
+// period and pruned after the deadline unless the latest snapshot contains them.
 type componentMasterClient struct {
 	*componentMasterBase
-	registered     atomic.Bool                    // client has received its initial member list
-	clientMu       sync.Mutex                     // guards observedEpoch, epochRollover and pendingRemoval
-	observedEpoch  string                         // latest server epoch seen ("" before first server message)
-	epochRollover  bool                           // set when the server epoch changes; consumed by the next snapshot reconcile
-	pendingRemoval map[string]time.Time           // snapshot-absent members awaiting grace expiry (nodeID -> deadline)
-	removalGrace   time.Duration                  // grace period for snapshot-absent members after a server restart
-	handlers       map[string]func(msg *nats.Msg) // action -> handler, built in init
+	registered    atomic.Bool               // server snapshot contains this node's member
+	kicked        atomic.Bool               // this instance was kicked by the server (duplicate node ID)
+	clientMu      sync.Mutex                // guards observedEpoch, lastRevision, graceDeadline, graceSnapshot
+	observedEpoch string                    // latest server epoch seen ("" before first snapshot)
+	lastRevision  uint64                    // last applied snapshot revision in the current epoch
+	graceDeadline time.Time                 // end of the post-restart grace period; zero when inactive
+	graceSnapshot map[string]*cproto.Member // latest snapshot members during the grace period
 }
 
-// init initializes the client role state: clients defer removing
-// snapshot-absent members for three heartbeat intervals after detecting a
-// server restart (see applyMemberList), then builds the action handler table
-// and subscribes to the event subject that all nodes subscribe to.
+// graceHeartbeatFactor sets the post-restart grace window in heartbeat
+// intervals (3x heartbeatInterval): after a server epoch change, snapshot-absent
+// members are kept for this window so peers can re-register before pruning.
+const graceHeartbeatFactor = 3
+
+// init initializes the client role state: generate this process's instance ID
+// and subscribe to the event subject that all nodes subscribe to.
 func (c *componentMasterClient) init() {
-	c.removalGrace = 3 * c.heartbeatInterval
-	c.initHandlers()
+	c.instanceID = nuid.Next()
 
 	if err := c.connect.Subscribe(c.eventSubject, c.handleMessage); err != nil {
-		clog.Warnf("[subscribe] fail. subject = %s, err = %s", c.eventSubject, err)
-	}
-}
-
-// initHandlers builds the actions handled by the client role.
-func (c *componentMasterClient) initHandlers() {
-	c.handlers = map[string]func(msg *nats.Msg){
-		actionRegisterReply:    c.handleRegisterReplyAction,
-		actionAdd:              c.handleAddAction,
-		actionUpdate:           c.handleUpdateAction,
-		actionRemove:           c.handleRemoveAction,
-		actionRegisterRequired: c.handleRegisterRequiredAction,
+		clog.Warnf("Subscribe fail. subject = %s, err = %s", c.eventSubject, err)
 	}
 }
 
 // handleMessage dispatches one incoming discovery message to the client action
-// handler after observing the server epoch carried by the message.
+// handler. A kicked client ignores all further server traffic.
 func (c *componentMasterClient) handleMessage(msg *nats.Msg) {
-	if msg == nil {
+	if msg == nil || c.kicked.Load() {
 		return
 	}
-
-	c.observeMasterEpoch(msg.Header.Get(epochHeader))
 
 	action := msg.Header.Get(actionHeader)
-	handler, found := c.handlers[action]
-	if !found {
-		clog.Warnf("[handleMessage] unknown action. action = %s", action)
-		return
+	switch action {
+	case actionSnapshot:
+		c.handleSnapshot(msg)
+	case actionKick:
+		c.handleKickAction(msg)
+	case actionServerOffline:
+		c.handleServerOffline(msg)
+	default:
+		clog.Warnf("Handle message error. action = %s", action)
 	}
-
-	handler(msg)
 }
 
 // start launches the client background loop (register/heartbeat ticker).
@@ -77,196 +72,196 @@ func (c *componentMasterClient) start() {
 	go c.clientTicker()
 }
 
-// onStop asks the server to remove this client from the member table.
-func (c *componentMasterClient) onStop() {
+// stop asks the server to remove this client from the member table. A kicked
+// instance is already replaced, so it skips the unregister request.
+func (c *componentMasterClient) stop() {
+	if c.kicked.Load() {
+		return
+	}
+
 	c.sendUnregister(c.App().NodeID())
 	clog.Debugf("[OnStop] NodeID = %s is unregister", c.App().NodeID())
 }
 
 // sendUpdateMember sends a settings update request to the server.
 func (c *componentMasterClient) sendUpdateMember(member *cproto.Member) {
-	c.publishMember(actionUpdateRequest, member, true)
-}
-
-// observeMasterEpoch records the server epoch carried by an incoming message.
-// The first observed epoch is stored without side effects (normal behavior on
-// first registration); a changed non-empty epoch means the server restarted,
-// so the next snapshot reconcile defers removals with the grace period.
-// Messages without the header are treated as unchanged (legacy tolerance).
-func (c *componentMasterClient) observeMasterEpoch(epoch string) {
-	if epoch == "" {
+	if member == nil {
 		return
 	}
 
-	c.clientMu.Lock()
-	defer c.clientMu.Unlock()
-
-	if c.observedEpoch == "" {
-		c.observedEpoch = epoch
+	memberBytes, err := c.member2Bytes(member)
+	if err != nil {
+		clog.Warnf("Send update to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
 		return
 	}
 
-	if c.observedEpoch != epoch {
-		c.observedEpoch = epoch
-		c.epochRollover = true
+	if err = c.sendRequest(actionUpdate, memberBytes); err != nil {
+		clog.Warnf("Send update to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
 	}
 }
 
-// consumeEpochRollover reports whether the server epoch changed since the last
-// snapshot reconcile and resets the flag.
-func (c *componentMasterClient) consumeEpochRollover() bool {
-	c.clientMu.Lock()
-	defer c.clientMu.Unlock()
+// sendRequest publishes a client request on the request subject. A kicked
+// client stops talking to the server.
+func (c *componentMasterClient) sendRequest(action string, payload []byte) error {
+	if c.kicked.Load() {
+		return nil
+	}
 
-	rollover := c.epochRollover
-	c.epochRollover = false
-	return rollover
+	return c.publish(c.newMessage(c.requestSubject, action, payload))
 }
 
-// addPendingRemovals schedules snapshot-absent members for removal after the
-// grace deadline.
-func (c *componentMasterClient) addPendingRemovals(nodeIDs []string, deadline time.Time) {
-	if len(nodeIDs) == 0 {
+// handleKickAction handles a server kick: a newer instance took over this
+// nodeID, so this (old) instance stops talking to the server (ticker exits on
+// kicked, further messages are ignored). Kicks addressed to another node or to
+// another instance are ignored.
+func (c *componentMasterClient) handleKickAction(msg *nats.Msg) {
+	if !c.isTargetedToMe(msg) {
+		return
+	}
+	if msg.Header.Get(instanceHeader) != c.instanceID {
+		return
+	}
+	if !c.kicked.CompareAndSwap(false, true) {
 		return
 	}
 
-	c.clientMu.Lock()
-	defer c.clientMu.Unlock()
-
-	if c.pendingRemoval == nil {
-		c.pendingRemoval = make(map[string]time.Time)
-	}
-	for _, nodeID := range nodeIDs {
-		c.pendingRemoval[nodeID] = deadline
-	}
+	clog.Errorf("Kicked by server: duplicate nodeID. [nodeID = %s, instanceID = %s]", c.App().NodeID(), c.instanceID)
+	c.leaveCluster()
 }
 
-// clearPendingRemoval cancels a scheduled removal because the member was seen
-// again (snapshot, add or update broadcast, or remove broadcast).
-func (c *componentMasterClient) clearPendingRemoval(nodeID string) {
-	c.clientMu.Lock()
-	defer c.clientMu.Unlock()
+// leaveCluster clears the local member table and closes the discovery and
+// cluster NATS connections so a kicked instance cannot exchange cross-node
+// messages anymore.
+func (c *componentMasterClient) leaveCluster() {
+	c.memberMap.Range(func(key, _ any) bool {
+		c.memberMap.Delete(key)
+		return true
+	})
 
-	delete(c.pendingRemoval, nodeID)
-}
-
-// sweepPendingRemovals removes members whose grace period has expired. It is
-// called from clientTicker. Expired members are removed outside the lock so
-// listeners can safely re-enter discovery.
-func (c *componentMasterClient) sweepPendingRemovals(now time.Time) {
-	var expired []string
-
-	c.clientMu.Lock()
-	for nodeID, deadline := range c.pendingRemoval {
-		if !now.Before(deadline) {
-			expired = append(expired, nodeID)
-			delete(c.pendingRemoval, nodeID)
+	if c.connect != nil {
+		c.connect.Close()
+	}
+	if app := c.App(); app != nil {
+		if cluster, ok := app.Cluster().(interface{ Close() }); ok {
+			cluster.Close()
 		}
 	}
-	c.clientMu.Unlock()
+}
 
-	for _, nodeID := range expired {
-		c.ComponentDefault.RemoveMember(nodeID)
+// handleServerOffline handles a graceful server shutdown notice: the client
+// marks itself unregistered so the ticker stops heartbeats and retries register
+// until a server answers with a snapshot. Notices from an older server epoch are
+// ignored.
+func (c *componentMasterClient) handleServerOffline(msg *nats.Msg) {
+	epoch := msg.Header.Get(epochHeader)
+	if epoch != "" && c.observedEpoch != "" && epoch != c.observedEpoch {
+		return
+	}
+
+	if c.registered.Swap(false) {
+		clog.Warnf("Discovery server is offline. [serverID = %s]", c.serverID)
 	}
 }
 
-func (c *componentMasterClient) handleRegisterReplyAction(msg *nats.Msg) {
-	if !c.isTargetedToMe(msg) {
-		return
-	}
-
-	clog.Infof("[sendRegister2Server] OK. server = %s", c.serverID)
-
-	if err := c.applyMemberList(msg.Data); err != nil {
-		clog.Warnf("[sendRegister2Server] Rsp data error. err = %s", err)
-		return
-	}
-
-	c.registered.Store(true)
-}
-
-// canApplyBroadcast reports whether this client is allowed to apply membership
-// broadcasts (only after its initial member list has been received).
-func (c *componentMasterClient) canApplyBroadcast() bool {
-	return c.registered.Load()
-}
-
-func (c *componentMasterClient) handleAddAction(msg *nats.Msg) {
-	if !c.canApplyBroadcast() {
-		return
-	}
-
-	addMember, ok := c.decodeMember(msg.Data, actionAdd)
-	if !ok {
-		return
-	}
-
-	if addMember.NodeID == c.App().NodeID() {
-		return
-	}
-
-	c.clearPendingRemoval(addMember.NodeID)
-	c.upsertMember(addMember)
-}
-
-func (c *componentMasterClient) handleUpdateAction(msg *nats.Msg) {
-	if !c.canApplyBroadcast() {
-		return
-	}
-
-	member, ok := c.decodeMember(msg.Data, actionUpdate)
-	if !ok {
-		return
-	}
-
-	c.applyUpdate(member)
-}
-
-func (c *componentMasterClient) handleRemoveAction(msg *nats.Msg) {
-	if !c.canApplyBroadcast() {
-		return
-	}
-
-	nodeID, ok := c.decodeNodeID(msg.Data, actionRemove)
-	if !ok {
-		return
-	}
-
-	// Never remove self via this path.
-	if nodeID == c.App().NodeID() {
-		return
-	}
-
-	c.clearPendingRemoval(nodeID)
-	c.ComponentDefault.RemoveMember(nodeID)
-}
-
-func (c *componentMasterClient) handleRegisterRequiredAction(msg *nats.Msg) {
-	if !c.isTargetedToMe(msg) {
-		return
-	}
-
-	c.registered.Store(false)
-}
-
-// applyMemberList makes the local member table match the authoritative snapshot
-// from the server: stale members not in the snapshot are removed, and snapshot
-// members are added or updated.
-func (c *componentMasterClient) applyMemberList(data []byte) error {
-	memberList, err := c.bytes2MemberList(data)
+// handleSnapshot applies an authoritative full member table snapshot from the
+// server. Members missing from the snapshot are removed immediately, except
+// during the grace period that follows a server epoch change (server restart):
+// absent members are kept until the grace deadline and then pruned against the
+// latest snapshot received during the grace period.
+func (c *componentMasterClient) handleSnapshot(msg *nats.Msg) {
+	memberList, err := c.bytes2MemberList(msg.Data)
 	if err != nil {
-		return err
+		clog.Warnf("Snapshot data error. err = %s", err)
+		return
 	}
 
 	selfNodeID := c.App().NodeID()
-	snapshot := make(map[string]*cproto.Member, len(memberList.GetList()))
+	var snapshot map[string]*cproto.Member = make(map[string]*cproto.Member, len(memberList.GetList()))
+	containsSelf := false
 	for _, member := range memberList.GetList() {
-		if member.NodeID == "" || member.NodeID == selfNodeID {
+		if member == nil || member.NodeID == "" {
+			continue
+		}
+		if member.NodeID == selfNodeID {
+			containsSelf = true
 			continue
 		}
 		snapshot[member.NodeID] = member
 	}
 
+	now := time.Now()
+	epoch := msg.Header.Get(epochHeader)
+	revision, _ := cstring.ToUint64(msg.Header.Get(revisionHeader))
+
+	c.clientMu.Lock()
+	epochChanged := epoch != "" && epoch != c.observedEpoch
+	if epochChanged {
+		if c.observedEpoch != "" {
+			// Server restarted: keep old members until the grace deadline and
+			// prune entries still absent from the latest snapshot afterwards.
+			c.graceDeadline = now.Add(graceHeartbeatFactor * c.heartbeatInterval)
+			c.graceSnapshot = nil
+		}
+		c.observedEpoch = epoch
+		c.lastRevision = 0
+		c.registered.Store(false)
+	}
+
+	skipApply := !epochChanged && revision <= c.lastRevision
+	inGrace := !c.graceDeadline.IsZero() && now.Before(c.graceDeadline)
+	if inGrace {
+		c.graceSnapshot = snapshot
+	}
+	if !skipApply {
+		c.lastRevision = revision
+	}
+	c.clientMu.Unlock()
+
+	if skipApply {
+		c.registered.Store(containsSelf)
+		return
+	}
+
+	for _, member := range snapshot {
+		c.upsertMember(member)
+	}
+
+	if !inGrace {
+		// The snapshot is authoritative: prune local members absent from it.
+		var staleNodeIDs []string
+		c.memberMap.Range(func(key, value any) bool {
+			nodeID, ok := key.(string)
+			if !ok || nodeID == selfNodeID {
+				return true
+			}
+			if _, found := snapshot[nodeID]; !found {
+				staleNodeIDs = append(staleNodeIDs, nodeID)
+			}
+			return true
+		})
+
+		for _, nodeID := range staleNodeIDs {
+			c.ComponentDefault.RemoveMember(nodeID)
+		}
+	}
+
+	c.registered.Store(containsSelf)
+}
+
+// expireGrace prunes members still absent from the latest snapshot once the
+// post-restart grace deadline has passed. It is called from clientTicker.
+func (c *componentMasterClient) expireGrace(now time.Time) {
+	c.clientMu.Lock()
+	if c.graceDeadline.IsZero() || now.Before(c.graceDeadline) {
+		c.clientMu.Unlock()
+		return
+	}
+	snapshot := c.graceSnapshot
+	c.graceDeadline = time.Time{}
+	c.graceSnapshot = nil
+	c.clientMu.Unlock()
+
+	selfNodeID := c.App().NodeID()
 	var staleNodeIDs []string
 	c.memberMap.Range(func(key, value any) bool {
 		nodeID, ok := key.(string)
@@ -279,46 +274,25 @@ func (c *componentMasterClient) applyMemberList(data []byte) error {
 		return true
 	})
 
-	// After a server restart the first snapshot only contains clients that have
-	// already re-registered. Defer removing snapshot-absent members so healthy
-	// nodes that re-register shortly after are not announced as removed.
-	if c.consumeEpochRollover() {
-		c.addPendingRemovals(staleNodeIDs, time.Now().Add(c.removalGrace))
-	} else {
-		for _, nodeID := range staleNodeIDs {
-			c.ComponentDefault.RemoveMember(nodeID)
-		}
+	for _, nodeID := range staleNodeIDs {
+		c.ComponentDefault.RemoveMember(nodeID)
 	}
-
-	for _, member := range snapshot {
-		c.clearPendingRemoval(member.NodeID)
-		c.upsertMember(member)
-	}
-
-	return nil
-}
-
-// applyUpdate applies a settings update broadcast by the server on clients.
-// Updates only refresh members already present locally; an unknown node is
-// ignored so a delayed broadcast cannot resurrect a removed member.
-func (c *componentMasterClient) applyUpdate(member *cproto.Member) {
-	if member.NodeID == c.App().NodeID() {
-		return
-	}
-
-	c.clearPendingRemoval(member.NodeID)
-	c.ComponentDefault.UpdateMember(member)
 }
 
 // clientTicker runs on client nodes after the application reaches running state.
 // It drives the client lifecycle from one goroutine: while not registered it
-// sends register requests periodically until the server's register_reply
-// snapshot is applied; once registered it sends periodic heartbeats.
+// sends register requests periodically until a snapshot contains this node's
+// member; once registered it sends periodic heartbeats.
 func (c *componentMasterClient) clientTicker() {
-	c.registered.Store(false)
+	if c.kicked.Load() {
+		return
+	}
 
 	var lastRegisterAt time.Time
 	tryRegister := func() {
+		if c.kicked.Load() {
+			return
+		}
 		if time.Since(lastRegisterAt) < c.connect.Timeout() {
 			return
 		}
@@ -340,7 +314,10 @@ func (c *componentMasterClient) clientTicker() {
 			if c.ctx.Err() != nil {
 				return
 			}
-			c.sweepPendingRemovals(time.Now())
+			if c.kicked.Load() {
+				return
+			}
+			c.expireGrace(time.Now())
 			if !c.registered.Load() {
 				tryRegister()
 				continue
@@ -350,14 +327,21 @@ func (c *componentMasterClient) clientTicker() {
 	}
 }
 
-// sendHeartbeat2Server sends a heartbeat message to the server. The server
-// publishes actionRegisterRequired if the node is unknown.
+// sendHeartbeat2Server sends a heartbeat message to the server.
 func (c *componentMasterClient) sendHeartbeat2Server() {
-	c.publishNodeIDAction(actionHeartbeat, c.App().NodeID(), true)
+	nodeBytes, err := c.NodeID2Bytes(c.App().NodeID())
+	if err != nil {
+		clog.Warnf("Send heartbeat to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
+		return
+	}
+
+	if err = c.sendRequest(actionHeartbeat, nodeBytes); err != nil {
+		clog.Warnf("Send heartbeat to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
+	}
 }
 
-// sendRegister2Server publishes a full registration request. The targeted
-// register_reply snapshot is applied asynchronously by handleRegisterReplyAction.
+// sendRegister2Server publishes a full registration request. The server
+// answers by broadcasting a new snapshot.
 func (c *componentMasterClient) sendRegister2Server() {
 	selfMember := c.selfMember()
 	if selfMember == nil {
@@ -365,10 +349,26 @@ func (c *componentMasterClient) sendRegister2Server() {
 		return
 	}
 
-	c.publishMember(actionRegister, selfMember, true)
+	memberBytes, err := c.member2Bytes(selfMember)
+	if err != nil {
+		clog.Warnf("Send register to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
+		return
+	}
+
+	if err = c.sendRequest(actionRegister, memberBytes); err != nil {
+		clog.Warnf("Send register to server error. nodeID = %s, err = %s", c.App().NodeID(), err)
+	}
 }
 
 // sendUnregister asks the server to remove this client from the member table.
 func (c *componentMasterClient) sendUnregister(nodeID string) {
-	c.publishNodeIDAction(actionUnregisterRequest, nodeID, true)
+	nodeBytes, err := c.NodeID2Bytes(nodeID)
+	if err != nil {
+		clog.Warnf("Send unregister to server error. nodeID = %s, err = %s", nodeID, err)
+		return
+	}
+
+	if err = c.sendRequest(actionUnregister, nodeBytes); err != nil {
+		clog.Warnf("Send unregister to server error. nodeID = %s, err = %s", nodeID, err)
+	}
 }

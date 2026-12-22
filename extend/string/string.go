@@ -49,6 +49,38 @@ func ToUintD(value string, def ...uint) uint {
 	return val
 }
 
+func ToUint64(value string, def ...uint64) (uint64, bool) {
+	val, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		if len(def) > 0 {
+			return def[0], false
+		}
+		return 0, false
+	}
+	return val, true
+}
+
+func ToUint64D(value string, def ...uint64) uint64 {
+	val, _ := ToUint64(value, def...)
+	return val
+}
+
+func ToUint32(value string, def ...uint32) (uint32, bool) {
+	val, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		if len(def) > 0 {
+			return def[0], false
+		}
+		return 0, false
+	}
+	return uint32(val), true
+}
+
+func ToUint32D(value string, def ...uint32) uint32 {
+	val, _ := ToUint32(value, def...)
+	return val
+}
+
 func ToInt(value string, def ...int) (int, bool) {
 	val, err := strconv.Atoi(value)
 	if err != nil {
@@ -97,6 +129,54 @@ func ToInt64D(value string, def ...int64) int64 {
 	return val
 }
 
+func ToBool(value string, def ...bool) (bool, bool) {
+	val, err := strconv.ParseBool(value)
+	if err != nil {
+		if len(def) > 0 {
+			return def[0], false
+		}
+		return false, false
+	}
+	return val, true
+}
+
+func ToBoolD(value string, def ...bool) bool {
+	val, _ := ToBool(value, def...)
+	return val
+}
+
+func ToFloat32(value string, def ...float32) (float32, bool) {
+	val, err := strconv.ParseFloat(value, 32)
+	if err != nil {
+		if len(def) > 0 {
+			return def[0], false
+		}
+		return 0, false
+	}
+	return float32(val), true
+}
+
+func ToFloat32D(value string, def ...float32) float32 {
+	val, _ := ToFloat32(value, def...)
+	return val
+}
+
+func ToFloat64(value string, def ...float64) (float64, bool) {
+	val, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		if len(def) > 0 {
+			return def[0], false
+		}
+		return 0, false
+	}
+	return val, true
+}
+
+func ToFloat64D(value string, def ...float64) float64 {
+	val, _ := ToFloat64(value, def...)
+	return val
+}
+
 func ToString(value interface{}) string {
 	ret := ""
 
@@ -109,16 +189,30 @@ func ToString(value interface{}) string {
 		ret = t
 	case int:
 		ret = strconv.Itoa(t)
+	case int8:
+		ret = strconv.FormatInt(int64(t), 10)
+	case int16:
+		ret = strconv.FormatInt(int64(t), 10)
 	case int32:
 		ret = strconv.Itoa(int(t))
 	case int64:
 		ret = strconv.FormatInt(t, 10)
 	case uint:
-		ret = strconv.Itoa(int(t))
+		ret = strconv.FormatUint(uint64(t), 10)
+	case uint8:
+		ret = strconv.FormatUint(uint64(t), 10)
+	case uint16:
+		ret = strconv.FormatUint(uint64(t), 10)
 	case uint32:
-		ret = strconv.Itoa(int(t))
+		ret = strconv.FormatUint(uint64(t), 10)
 	case uint64:
-		ret = strconv.Itoa(int(t))
+		ret = strconv.FormatUint(t, 10)
+	case float32:
+		ret = strconv.FormatFloat(float64(t), 'g', -1, 32)
+	case float64:
+		ret = strconv.FormatFloat(t, 'g', -1, 64)
+	case bool:
+		ret = strconv.FormatBool(t)
 	default:
 		v, _ := json.Marshal(t)
 		ret = string(v)
@@ -140,7 +234,7 @@ func ToStringSlice(val []interface{}) []string {
 
 func SplitIndex(s, sep string, index int) (string, bool) {
 	ret := goStrings.Split(s, sep)
-	if index >= len(ret) {
+	if index < 0 || index >= len(ret) {
 		return "", false
 	}
 	return ret[index], true
