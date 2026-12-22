@@ -79,13 +79,18 @@ func (p *Component) Init() {
 }
 
 func (p *Component) OnStop() {
+	p.Close()
+	clog.Info("Nats cluster execute OnStop().")
+}
+
+// Close closes the publish and subscribe NATS connections (terminal).
+func (p *Component) Close() {
 	if p.publishConnect != nil {
 		p.publishConnect.Close()
 	}
 	if p.subscribeConnect != nil {
 		p.subscribeConnect.Close()
 	}
-	clog.Info("Nats cluster execute OnStop().")
 }
 
 func (p *Component) loadNatsConfig() {

@@ -4,7 +4,7 @@
 > 1.8.0 破坏性变更：`AppBuilder` 不再嵌入 `*Application` 而是匿名嵌入 `Application` 值并负责编排 `startupComponents`/`shutdownComponents`；`Application` 只按列表执行；`Register`、`Remove`、`OnStartup`、`OnShutdown` 仅允许在 `Init` 状态调用；组件重名直接 panic；前端 `netParser.Load()` 经 `onStartupFn` 在 `OnAfterInit` 之后执行。
 > 视角：框架层面的线程归属、生命周期、消息所有权与停机语义；不评审业务逻辑。
 > 说明：本文档为 2026-12-16 review 与 grilling 决策的结论快照。
-> > 进展：5a、R1、R3b、R6、G1、R4、5b、R7、G3、R8b、G4a、G4d、G4f、R8a、G4b 已修复；R2、R8c、G4c 经确认降为约定/现状；G2 已按 server epoch + 宽限期对账实现。复审后追加修复：P1-1（R1 返工为 `Agent.Close()` 直接关闭 conn 解锁阻塞 I/O，移除 `WSConn.SetWriteDeadline` 覆写，新增 Close 解锁 teardown 测试）、P2-1（R6 单生命周期约定补充）、P2-2（`Gate.onConnect` 失败只关闭 conn，未启动 Agent 不执行 onClose teardown——按约定撤回 closeBeforeRun）、P2-3（pomelo client `RequestContext.Close()` 仅停 Ticker、`processMessage` 非阻塞投递）、P2-4（R4 已实现范围与约定更新）、P3-1（文档状态同步与 `Gate.Command()` 注释）、P3-2（`Startup` 增加 `defer signal.Stop(sg)`、测试短超时放宽到 5s）、P3-3（`Codec`/`Command` 构造约定注释）；`INetParser.Load()` 已改无参、simple.Actor 构造注入 app、游戏 Gate.Load 顺序已修正；G4g/discovery 取舍保留记录。
+> > 进展：5a、R1、R3b、R6、G1、R4、5b、R7、G3、R8b、G4a、G4d、G4f、R8a、G4b 已修复；R2、R8c、G4c 经确认降为约定/现状；G2 已按全量快照 + revision + client 宽限裁剪实现。复审后追加修复：P1-1（R1 返工为 `Agent.Close()` 直接关闭 conn 解锁阻塞 I/O，移除 `WSConn.SetWriteDeadline` 覆写，新增 Close 解锁 teardown 测试）、P2-1（R6 单生命周期约定补充）、P2-2（`Gate.onConnect` 失败只关闭 conn，未启动 Agent 不执行 onClose teardown——按约定撤回 closeBeforeRun）、P2-3（pomelo client `RequestContext.Close()` 仅停 Ticker、`processMessage` 非阻塞投递）、P2-4（R4 已实现范围与约定更新）、P3-1（文档状态同步与 `Gate.Command()` 注释）、P3-2（`Startup` 增加 `defer signal.Stop(sg)`、测试短超时放宽到 5s）、P3-3（`Codec`/`Command` 构造约定注释）；`INetParser.Load()` 已改无参、simple.Actor 构造注入 app、游戏 Gate.Load 顺序已修正；G4g/discovery 取舍保留记录。
 > 状态说明：`待修 P0/P1/P2`＝已确认问题与优先级；`待设计`＝已确认问题但修法未定；`约定/接受`＝不改代码，作为框架契约或已知取舍记录；`记录(P3)`＝低优先优化项；`暂跳过/待定`＝已确认但本轮暂不处理。
 
 ## 1. 框架不变量与术语
@@ -32,7 +32,7 @@
 | R3b | 生命周期/行为 | P1 | 已修 | `System.post` 拒收 `InitState` 消息；`Gate.onConnect` 忽略 `CreateActor` 失败 |
 | R6 | 停机语义 | P1 | 已修 | `DieChan` 契约（close）与实现（send）不一致，`Shutdown` 可能永久阻塞 |
 | G1 | 初始化时序 | P1 | 已修 | 握手包在 `NewGate` 就编码死，后续 `Command` 配置不进握手 |
-| G2 | 一致性与副作用 | P1 | 已修 | discovery server 重启时快照对账误删未重注册节点，触发业务 `OnRemoveMember`（server epoch + 宽限期对账） |
+| G2 | 一致性与副作用 | P1 | 已修 | discovery server 重启时快照对账误删未重注册节点，触发业务 `OnRemoveMember`（全量快照 + revision + client 宽限裁剪） |
 | R4 | 子 Actor | P2 | 已修 | `Remove` 契约与实现不符（不停止子 actor）、按 ID 盲删、Create 绕停机闸门 |
 | 5b | 健壮性 | P2 | 已修 | `Message.TargetPath()` 对非法路径返回 nil，直接解引用 panic |
 | R7 | 行为 | P2 | 已修 | 同节点 `CallWait` 参数编码失败不写 `ChanResult`，退化为等满 `callTimeout` |
@@ -130,9 +130,9 @@
 
 ### G2（P1，已修）Discovery server 重启时快照对账误删未重注册节点
 
-- 位置：`net/discovery/component_master.go`（client `handleRegisterReplyAction` → `applyMemberList`；server `handleRegisterAction` 广播 add + 定向 reply）。业务副作用：`nodes/gate/agent/gate.go`（`OnRemoveMember` 对 game/map 成员被移除踢会话）。
-- 触发链：server 重启（成员表清空）→ 各 client 收 `register_required` 后重注册 → 先重注册者拿到部分快照（缺尚未重注册的节点）→ `applyMemberList` 当 stale `RemoveMember` → 触发 `OnRemoveMember`（gate 误踢健康节点会话）→ 其余节点重注册后被 `Add` 补回。
-- 修法（已实施，方案 A）：server 在 `init()` 用 `nuid.Next()` 生成唯一 `serverEpoch`，所有 publish 消息经 NATS Header `server_epoch` 附带；client 在 `handleMessage` 统一读取并记录 `observedEpoch`。首次观察到的 epoch 不触发特殊处理（首次注册/启动仍立即对账删除）；当 epoch 从非空变为新值（server 重启）时置 `epochRollover`，下一次快照对账把快照缺席的本地成员记入 `pendingRemoval`（宽限期 `removalGrace = 3×heartbeatInterval`）延迟移除；宽限期内收到快照包含、add/update 广播则取消待删除，收到 remove 广播清除记录；`clientTicker` 每个 tick 调用 `sweepPendingRemovals` 清理到期成员（触发正常 `RemoveMember`/listener）。缺 `server_epoch` header 的消息按 epoch 未变化宽容处理（沿用旧行为）。测试见 `net/discovery/component_master_test.go`。
+- 位置：`net/discovery/component_master_client.go`（`handleSnapshot`）与 `component_master_server.go`（全量 `snapshot` 广播）。业务副作用：`nodes/gate/agent/gate.go`（`OnRemoveMember` 对 game/map 成员被移除踢会话）。
+- 触发链：server 重启（成员表清空）→ 先重注册者的全量快照缺尚未重注册的节点 → client 若立即按快照裁剪全部缺席成员会触发 `OnRemoveMember`（gate 误踢健康节点会话）→ 其余节点重注册后被快照补回。
+- 修法（已实施，方案 B 简化收口）：server 启动时生成 `server_epoch`，并在 run loop 首次循环广播初始全量快照；成员变化批量合并后广播完整 `snapshot`（Header 带 `server_epoch` + 递增 `revision`，revision 仅在成员变化时递增，register 确认可重发相同 revision 快照）。client 以 snapshot 为准整表收敛（upsert 快照成员、移除快照外非 self 成员）；当 `server_epoch` 从非空变为新值（server 重启）时进入宽限期（3×heartbeatInterval），宽限期内保留最后一次快照的成员集合、不立即裁剪缺席成员，宽限期到期由 `clientTicker` 按该集合清理仍缺席成员；同 epoch 内 revision ≤ 已应用 revision 的快照忽略。删除原有的专门宽限期状态字段，以及增量成员广播、定向回复、重新注册提示、超时触发等旧动作。测试见 `net/discovery/component_master_test.go`。
 
 ### G3（P2，已修）`actorTimer` 一次性定时器 `timerInvokeMap` 条目泄漏
 
@@ -193,7 +193,7 @@
 ### Discovery 已知取舍（记录）
 
 - server 单点、无选举（`net/discovery/component_master.go`）。
-- `heartbeatCheck` 固定 1s ticker（`:728-743`）；`cluster_heartbeat_timeout` 可配但扫描频率不可配。
+- server run loop 的超时扫描 ticker 固定 1s（`component_master_server.go`）；`cluster_heartbeat_timeout` 可配但扫描频率不可配。
 
 ## 4. 已接受/约定（不改代码，长期契约）
 
@@ -214,7 +214,7 @@
 ## 5. 剩余事项/后续可选
 
 1. **原待修项已全部处理**（G4f 已修）。
-2. **已修**：G2（discovery server 重启对账误删，server epoch + 宽限期对账，见第 3 节）。
+2. **已修**：G2（discovery server 重启对账误删，全量快照 + revision + client 宽限裁剪，见第 3 节）。
 3. **约定/现状（不改代码）**：R2、R8c、G4c、R6/P2-1、R4/P2-4 等（见第 3、4 节）。
 4. **P3 / 记录**：G4g、discovery 已知取舍等保留，后续优化再处理。
 

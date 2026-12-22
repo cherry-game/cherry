@@ -69,30 +69,3 @@ func TestComponentMaster_UpdateSettingConcurrentWithMemberSerialize(t *testing.T
 
 	wg.Wait()
 }
-
-// TestComponentMaster_HeartbeatConcurrentWithMemberList verifies that updating
-// a member's heartbeat timestamp in lastAtMap while serializing the member list
-// is race-free.
-func TestComponentMaster_HeartbeatConcurrentWithMemberList(t *testing.T) {
-	m := newTestComponentMaster("master-1", "master-1")
-	m.AddMember(&cproto.Member{NodeID: "client-1", HeartbeatTimeout: 3000})
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		for i := 0; i < 500; i++ {
-			asServer(t, m).updateNodeLastAt("client-1")
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		for i := 0; i < 500; i++ {
-			_, _ = m.memberList2Bytes()
-		}
-	}()
-
-	wg.Wait()
-}
