@@ -29,6 +29,9 @@ func (t *testDiscoveryComponent) UpdateSettings(map[string]string)              
 func (t *testDiscoveryComponent) OnAddMember(cfacade.MemberListener)             {}
 func (t *testDiscoveryComponent) OnUpdateMember(cfacade.MemberListener)          {}
 func (t *testDiscoveryComponent) OnRemoveMember(cfacade.MemberListener)          {}
+func (t *testDiscoveryComponent) OnConnect(cfacade.ConnectListener)              {}
+func (t *testDiscoveryComponent) OnDisconnect(cfacade.DisconnectListener)        {}
+func (t *testDiscoveryComponent) OnReconnect(cfacade.ReconnectListener)          {}
 
 // TestGetDiscovery_Found verifies that a registered component can be looked up by mode.
 func TestGetDiscovery_Found(t *testing.T) {

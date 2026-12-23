@@ -1,6 +1,7 @@
 package cherryDiscovery
 
 import (
+	"sync/atomic"
 	"time"
 
 	clog "github.com/cherry-game/cherry/logger"
@@ -57,14 +58,16 @@ import (
 // (server run loop, client ticker).
 type ComponentMaster struct {
 	componentMasterBase
-	server *componentMasterServer // server role, non-nil only on the server node
-	client *componentMasterClient // client role, non-nil only on client nodes
+	server   *componentMasterServer // server role, non-nil only on the server node
+	client   *componentMasterClient // client role, non-nil only on client nodes
+	stopping atomic.Bool            // set on OnStop so connection teardown emits no events
 }
 
 // Init sets up the discovery component: loads local member info, runs the
 // shared initialization sequence (subjects, context, heartbeat interval), then
-// creates the role (server or client) and runs its init (role state and
-// subscription). Background loops are started later by OnRunning.
+// creates the role (server or client), installs its NATS connection hooks and
+// connects before running the role init (role state and subscription).
+// Background loops are started later by OnRunning.
 func (m *ComponentMaster) Init() {
 	m.loadThisMember()
 	m.componentMasterBase.init()
@@ -72,13 +75,67 @@ func (m *ComponentMaster) Init() {
 	isServer := m.isServer()
 	if isServer {
 		m.server = &componentMasterServer{componentMasterBase: &m.componentMasterBase}
-		m.server.init()
 	} else {
 		m.client = &componentMasterClient{componentMasterBase: &m.componentMasterBase}
+	}
+
+	m.installConnectHooks()
+	m.connect.Connect()
+
+	if m.server != nil {
+		m.server.init()
+	} else {
 		m.client.init()
 	}
 
 	clog.Infof("Init discovery = %s is ok. [isServer = %v, nodeID = %s]", m.Mode(), isServer, m.App().NodeID())
+}
+
+// installConnectHooks wires NATS connection state callbacks to the generic
+// discovery connection events. It must run before connect.Connect.
+func (m *ComponentMaster) installConnectHooks() {
+	m.connect.OnDisconnect(func(err error) {
+		m.handleNatsDisconnect()
+	})
+	m.connect.OnReconnect(func() {
+		m.handleNatsReconnect()
+	})
+	m.connect.OnClosed(func() {
+		m.handleNatsDisconnect()
+	})
+}
+
+// handleNatsDisconnect maps a NATS connection loss to the discovery service
+// becoming unavailable. Server: NATS is the discovery transport, report
+// disconnected. Client: registered implies NATS was reachable, clear registered
+// (reporting disconnected when connected) so the ticker re-registers after
+// reconnect.
+func (m *ComponentMaster) handleNatsDisconnect() {
+	if m.stopping.Load() {
+		return
+	}
+
+	if m.client != nil {
+		m.client.setRegistered(false)
+		return
+	}
+
+	m.NotifyDisconnected()
+}
+
+// handleNatsReconnect maps a NATS reconnect to the discovery service becoming
+// available again. Server: report connected immediately. Client: wait for the
+// re-registration snapshot, whose setRegistered reports connected.
+func (m *ComponentMaster) handleNatsReconnect() {
+	if m.stopping.Load() {
+		return
+	}
+
+	if m.client != nil {
+		return
+	}
+
+	m.NotifyConnected()
 }
 
 // OnRunning starts the discovery background loops once the application is
@@ -86,6 +143,9 @@ func (m *ComponentMaster) Init() {
 // register/heartbeat ticker.
 func (m *ComponentMaster) OnRunning() {
 	if m.server != nil {
+		if m.connect != nil && m.connect.Conn != nil && m.connect.IsConnected() {
+			m.NotifyConnected()
+		}
 		m.server.start()
 		return
 	}
@@ -96,8 +156,10 @@ func (m *ComponentMaster) OnRunning() {
 
 // OnStop performs a graceful shutdown: background loops are cancelled first,
 // then clients (unless kicked) send an unregister request before the NATS
-// connection closes.
+// connection closes. Connection teardown here emits no discovery events.
 func (m *ComponentMaster) OnStop() {
+	m.stopping.Store(true)
+
 	if m.cancel != nil {
 		m.cancel()
 	}
