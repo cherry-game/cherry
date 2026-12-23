@@ -92,6 +92,9 @@ func (p *testDiscoveryComponent) UpdateSettings(map[string]string)         {}
 func (p *testDiscoveryComponent) OnAddMember(cfacade.MemberListener)       {}
 func (p *testDiscoveryComponent) OnUpdateMember(cfacade.MemberListener)    {}
 func (p *testDiscoveryComponent) OnRemoveMember(cfacade.MemberListener)    {}
+func (p *testDiscoveryComponent) OnConnect(cfacade.ConnectListener)        {}
+func (p *testDiscoveryComponent) OnDisconnect(cfacade.DisconnectListener)  {}
+func (p *testDiscoveryComponent) OnReconnect(cfacade.ReconnectListener)    {}
 
 type stopOrderActor struct {
 	cactor.Base

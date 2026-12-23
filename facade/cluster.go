@@ -21,7 +21,7 @@ type (
 	// IDiscovery is the discovery service interface used by business-level code.
 	// It provides read access to cluster member information, the ability to update
 	// the current node's settings and sync them to other nodes, and notification
-	// callbacks for membership changes.
+	// callbacks for membership and connection state changes.
 	//
 	// Custom backends can implement this interface directly, or embed ComponentDefault
 	// from net/discovery to reuse the member storage and listener notification logic.
@@ -36,6 +36,9 @@ type (
 		OnAddMember(listener MemberListener)                          // register callback invoked after a member is added
 		OnUpdateMember(listener MemberListener)                       // register callback invoked after a member is updated
 		OnRemoveMember(listener MemberListener)                       // register callback invoked after a member is removed
+		OnConnect(listener ConnectListener)                           // register callback invoked on the first successful connection
+		OnDisconnect(listener DisconnectListener)                     // register callback invoked when the discovery service becomes unavailable
+		OnReconnect(listener ReconnectListener)                       // register callback invoked when the discovery service recovers after a disconnect
 	}
 
 	// IMember represents a cluster member visible to business code.
@@ -50,6 +53,13 @@ type (
 	// MemberListener is called after a member is added, updated, or removed
 	// from the local table. The listener receives the affected member as its argument.
 	MemberListener func(member IMember)
+
+	// ConnectListener is called when the discovery service first becomes available.
+	ConnectListener func(app IApplication)
+	// DisconnectListener is called when a connected discovery service becomes unavailable.
+	DisconnectListener func(app IApplication)
+	// ReconnectListener is called when the discovery service recovers after a disconnect.
+	ReconnectListener func(app IApplication)
 )
 
 type (

@@ -128,7 +128,8 @@ func (m *componentMasterBase) loadThisMember() {
 	if err != nil {
 		panic(err)
 	}
-	m.connect.Connect()
+	// Connect is deferred to ComponentMaster.Init: the active role installs its
+	// connection hooks before Connect so no disconnect/reconnect is missed.
 	m.publisher = m.connect
 
 	// Register self in the local member table. The timeout scan skips self, so

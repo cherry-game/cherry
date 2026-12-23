@@ -126,6 +126,7 @@ func (c *componentMasterClient) handleKickAction(msg *nats.Msg) {
 	}
 
 	clog.Errorf("Kicked by server: duplicate nodeID. [nodeID = %s, instanceID = %s]", c.App().NodeID(), c.instanceID)
+	c.setRegistered(false)
 	c.leaveCluster()
 }
 
@@ -160,6 +161,7 @@ func (c *componentMasterClient) handleServerOffline(msg *nats.Msg) {
 
 	if c.registered.Swap(false) {
 		clog.Warnf("Discovery server is offline. [serverID = %s]", c.serverID)
+		c.NotifyDisconnected()
 	}
 }
 
@@ -204,7 +206,6 @@ func (c *componentMasterClient) handleSnapshot(msg *nats.Msg) {
 		}
 		c.observedEpoch = epoch
 		c.lastRevision = 0
-		c.registered.Store(false)
 	}
 
 	skipApply := !epochChanged && revision <= c.lastRevision
@@ -218,7 +219,7 @@ func (c *componentMasterClient) handleSnapshot(msg *nats.Msg) {
 	c.clientMu.Unlock()
 
 	if skipApply {
-		c.registered.Store(containsSelf)
+		c.setRegistered(containsSelf)
 		return
 	}
 
@@ -245,7 +246,22 @@ func (c *componentMasterClient) handleSnapshot(msg *nats.Msg) {
 		}
 	}
 
-	c.registered.Store(containsSelf)
+	c.setRegistered(containsSelf)
+}
+
+// setRegistered updates the registered flag and reports discovery connection
+// state transitions to the generic connection event layer: false -> true is a
+// connection (first or reconnect), true -> false is a disconnect.
+func (c *componentMasterClient) setRegistered(registered bool) {
+	if c.registered.Swap(registered) == registered {
+		return
+	}
+
+	if registered {
+		c.NotifyConnected()
+	} else {
+		c.NotifyDisconnected()
+	}
 }
 
 // expireGrace prunes members still absent from the latest snapshot once the

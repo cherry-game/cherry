@@ -181,11 +181,18 @@ discovery.UpdateSettings(map[string]string{"region": "us-east", "zone": "a"})
 discovery.OnAddMember(func(member cfacade.IMember) { /* 新节点加入 */ })
 discovery.OnUpdateMember(func(member cfacade.IMember) { /* 节点 settings 变更 */ })
 discovery.OnRemoveMember(func(member cfacade.IMember) { /* 节点离开 */ })
+
+// 连接状态监听（与具体后端实现无关，回调入参为当前 IApplication）
+discovery.OnConnect(func(app cfacade.IApplication) { /* 首次连接成功 */ })
+discovery.OnDisconnect(func(app cfacade.IApplication) { /* 已连接状态下断开 */ })
+discovery.OnReconnect(func(app cfacade.IApplication) { /* 断开后重新连接成功 */ })
 ```
 
 > 查询接口返回的成员为只读视图，请勿修改返回的 member 及其 `Settings` map；更新成员时内部会生成新对象替换旧条目。
 >
 > listener 回调在锁外执行，通知可能在后续变更之后才被观察到（例如 remove 通知与重新注册的 add 通知交错）。请把事件当作提示，需要权威状态时重新调用 `GetMember`。
+>
+> 连接状态事件只在状态真正变化时触发（首次连接只触发一次 `OnConnect`，后续恢复触发 `OnReconnect`），重复上报会去重；启动阶段未连接成功不触发 `OnDisconnect`，组件 `OnStop` 主动关闭也不触发断开事件。首次 `OnConnect` 在应用进入运行阶段后触发，业务应在组件 `Init`/`OnAfterInit` 中注册监听；回调在触发事件的 goroutine 中同步执行，请勿阻塞或做耗时操作。各模式的连接判定：`default` 加载完成即连接；`nats` server 以 NATS 连接为准；`nats` client 以注册成功为准（NATS 断开或 server 离线视为断开，被踢视为终态断开）。详细设计见 `_docs/plan/discovery-connection-events.md`。
 
 ## 扩展自定义发现模式
 

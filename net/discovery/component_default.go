@@ -41,12 +41,28 @@ const (
 // returned member (including its Settings map) would corrupt shared state.
 type ComponentDefault struct {
 	cfacade.ComponentBase
-	mutex            sync.RWMutex             // write lock: member updates and listener registration; read lock: notifications
-	memberMap        sync.Map                 // key:nodeID, value:*cproto.Member (immutable after Store)
-	onAddListener    []cfacade.MemberListener // listeners for member add events
-	onUpdateListener []cfacade.MemberListener // listeners for member update events
-	onRemoveListener []cfacade.MemberListener // listeners for member remove events
+	mutex                sync.RWMutex                 // write lock: member updates and listener registration; read lock: notifications
+	memberMap            sync.Map                     // key:nodeID, value:*cproto.Member (immutable after Store)
+	onAddListener        []cfacade.MemberListener     // listeners for member add events
+	onUpdateListener     []cfacade.MemberListener     // listeners for member update events
+	onRemoveListener     []cfacade.MemberListener     // listeners for member remove events
+	eventMutex           sync.Mutex                   // guards connection state and connection listeners
+	connState            connState                    // generic discovery connection state
+	onConnectListener    []func(cfacade.IApplication) // listeners for the first successful connection
+	onDisconnectListener []func(cfacade.IApplication) // listeners for connection loss
+	onReconnectListener  []func(cfacade.IApplication) // listeners for reconnection after connection loss
 }
+
+// connState is the generic discovery connection state maintained by the event
+// layer. Backends report connected/disconnected facts; the layer maps them to
+// OnConnect / OnDisconnect / OnReconnect transitions.
+type connState int
+
+const (
+	connStateNeverConnected connState = iota // no successful connection yet
+	connStateConnected                       // discovery service is available
+	connStateDisconnected                    // was connected, now unavailable
+)
 
 func (*ComponentDefault) Name() string {
 	return "discovery"
@@ -59,6 +75,13 @@ func (n *ComponentDefault) Init() {
 
 func (n *ComponentDefault) Mode() string {
 	return "default"
+}
+
+// OnRunning reports the file-based default discovery as connected once the
+// application reaches the running state, so listeners registered during
+// component Init/OnAfterInit receive the first OnConnect event.
+func (n *ComponentDefault) OnRunning() {
+	n.NotifyConnected()
 }
 
 // loadConfig parses the "node" section of the profile file and populates memberMap.
@@ -307,6 +330,100 @@ func (n *ComponentDefault) OnRemoveMember(listener cfacade.MemberListener) {
 	n.mutex.Lock()
 	n.onRemoveListener = append(n.onRemoveListener, listener)
 	n.mutex.Unlock()
+}
+
+// OnConnect registers a listener invoked once when the discovery service first
+// becomes available. Nil listeners are silently ignored.
+func (n *ComponentDefault) OnConnect(listener cfacade.ConnectListener) {
+	if listener == nil {
+		return
+	}
+
+	n.eventMutex.Lock()
+	n.onConnectListener = append(n.onConnectListener, func(app cfacade.IApplication) {
+		listener(app)
+	})
+	n.eventMutex.Unlock()
+}
+
+// OnDisconnect registers a listener invoked when a connected discovery service
+// becomes unavailable. Nil listeners are silently ignored.
+func (n *ComponentDefault) OnDisconnect(listener cfacade.DisconnectListener) {
+	if listener == nil {
+		return
+	}
+
+	n.eventMutex.Lock()
+	n.onDisconnectListener = append(n.onDisconnectListener, func(app cfacade.IApplication) {
+		listener(app)
+	})
+	n.eventMutex.Unlock()
+}
+
+// OnReconnect registers a listener invoked when the discovery service becomes
+// available again after a disconnect. Nil listeners are silently ignored.
+func (n *ComponentDefault) OnReconnect(listener cfacade.ReconnectListener) {
+	if listener == nil {
+		return
+	}
+
+	n.eventMutex.Lock()
+	n.onReconnectListener = append(n.onReconnectListener, func(app cfacade.IApplication) {
+		listener(app)
+	})
+	n.eventMutex.Unlock()
+}
+
+// NotifyConnected reports that the discovery backend is connected/available.
+// First connection emits OnConnect; a connection after a disconnect emits
+// OnReconnect. Consecutive duplicate reports are ignored.
+func (n *ComponentDefault) NotifyConnected() {
+	n.eventMutex.Lock()
+	var listeners []func(cfacade.IApplication)
+	switch n.connState {
+	case connStateNeverConnected:
+		n.connState = connStateConnected
+		listeners = n.onConnectListener
+	case connStateDisconnected:
+		n.connState = connStateConnected
+		listeners = n.onReconnectListener
+	default:
+		n.eventMutex.Unlock()
+		return
+	}
+	n.eventMutex.Unlock()
+
+	notifyConnectionListeners(n.App(), listeners)
+}
+
+// NotifyDisconnected reports that the discovery backend became unavailable.
+// Only a connected -> disconnected transition emits OnDisconnect; reports
+// before the first connection or consecutive duplicates are ignored.
+func (n *ComponentDefault) NotifyDisconnected() {
+	n.eventMutex.Lock()
+	if n.connState != connStateConnected {
+		n.eventMutex.Unlock()
+		return
+	}
+	n.connState = connStateDisconnected
+	listeners := n.onDisconnectListener
+	n.eventMutex.Unlock()
+
+	notifyConnectionListeners(n.App(), listeners)
+}
+
+// notifyConnectionListeners invokes a listener snapshot with panic isolation so
+// one faulty listener cannot break discovery processing. Callbacks run without
+// holding mutex; a listener registered during a notification does not receive
+// the current event.
+func notifyConnectionListeners(app cfacade.IApplication, listeners []func(cfacade.IApplication)) {
+	for _, listener := range listeners {
+		cutils.Try(func() {
+			listener(app)
+		}, func(errString string) {
+			clog.Errorf("Discovery connection listener panic: %s", errString)
+		})
+	}
 }
 
 // AddMember inserts an immutable protobuf member into the local member table.

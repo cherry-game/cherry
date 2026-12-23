@@ -28,14 +28,17 @@ type (
 	}
 
 	options struct {
-		address        string        // NATS server address.
-		reconnectDelay time.Duration // Reconnect backoff interval. Defaults to 1 second when unset.
-		requestTimeout time.Duration // Default request timeout. Defaults to 2 seconds when unset.
-		maxReconnects  int           // Maximum reconnect attempts handled by nats.Conn.
-		user           string        // Optional NATS auth username.
-		password       string        // Optional NATS auth password.
-		isStats        bool          // Whether to start the statistics goroutine.
-		statsInterval  time.Duration // Statistics reporting interval. Defaults to 30 seconds when unset.
+		address        string          // NATS server address.
+		reconnectDelay time.Duration   // Reconnect backoff interval. Defaults to 1 second when unset.
+		requestTimeout time.Duration   // Default request timeout. Defaults to 2 seconds when unset.
+		maxReconnects  int             // Maximum reconnect attempts handled by nats.Conn.
+		user           string          // Optional NATS auth username.
+		password       string          // Optional NATS auth password.
+		isStats        bool            // Whether to start the statistics goroutine.
+		statsInterval  time.Duration   // Statistics reporting interval. Defaults to 30 seconds when unset.
+		onDisconnect   func(err error) // Called when the NATS connection drops.
+		onReconnect    func()          // Called after the NATS connection is re-established.
+		onClosed       func()          // Called after the NATS connection is closed.
 	}
 	OptionFunc func(o *options)
 )
@@ -145,6 +148,24 @@ func (p *Connect) statistics() {
 
 func (p *Connect) GetName() string {
 	return p.name
+}
+
+// OnDisconnect registers a callback invoked when the NATS connection drops.
+// Call it before Connect; changing it after Connect is not safe.
+func (p *Connect) OnDisconnect(fn func(err error)) {
+	p.options.onDisconnect = fn
+}
+
+// OnReconnect registers a callback invoked after the NATS connection is
+// re-established. Call it before Connect; changing it after Connect is not safe.
+func (p *Connect) OnReconnect(fn func()) {
+	p.options.onReconnect = fn
+}
+
+// OnClosed registers a callback invoked after the NATS connection is closed.
+// Call it before Connect; changing it after Connect is not safe.
+func (p *Connect) OnClosed(fn func()) {
+	p.options.onClosed = fn
 }
 
 func (p *Connect) clearWaiters() {
@@ -307,10 +328,16 @@ func (p *Connect) natsOptions() []nats.Option {
 		if err != nil {
 			clog.Warnf("[name = %s] Disconnect error. [error = %v]", p.name, err)
 		}
+		if p.options.onDisconnect != nil {
+			p.options.onDisconnect(err)
+		}
 	}))
 
 	opts = append(opts, nats.ReconnectHandler(func(nc *nats.Conn) {
 		clog.Warnf("[name = %s] Reconnected [%s]", p.name, nc.ConnectedUrl())
+		if p.options.onReconnect != nil {
+			p.options.onReconnect()
+		}
 	}))
 
 	opts = append(opts, nats.ClosedHandler(func(nc *nats.Conn) {
@@ -318,6 +345,9 @@ func (p *Connect) natsOptions() []nats.Option {
 			clog.Infof("[name = %s] error = %v", p.name, nc.LastError())
 		}
 		p.clearWaiters()
+		if p.options.onClosed != nil {
+			p.options.onClosed()
+		}
 	}))
 
 	opts = append(opts, nats.ErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) {
