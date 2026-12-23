@@ -29,8 +29,7 @@ type (
 		remoteSubject         string         // remote subject
 		replySubject          string         // reply subject
 		remoteNodeTypeSubject string         // remote node type subject
-		publishConnect        *cnats.Connect // send: Publish/Request/ReplySync
-		subscribeConnect      *cnats.Connect // receive: Subscribe
+		connect               *cnats.Connect // nats connect: subscribe + publish/request/reply
 		messageCodec          cfacade.IMessageCodec
 	}
 
@@ -83,13 +82,10 @@ func (p *Component) OnStop() {
 	clog.Info("Nats cluster execute OnStop().")
 }
 
-// Close closes the publish and subscribe NATS connections (terminal).
+// Close closes the cluster NATS connection (terminal).
 func (p *Component) Close() {
-	if p.publishConnect != nil {
-		p.publishConnect.Close()
-	}
-	if p.subscribeConnect != nil {
-		p.subscribeConnect.Close()
+	if p.connect != nil {
+		p.connect.Close()
 	}
 }
 
@@ -106,19 +102,14 @@ func (p *Component) loadNatsConfig() {
 	p.replySubject = p.GetReplySubject(p.prefix, p.App().NodeType(), p.App().NodeID())
 
 	var err error
-	p.publishConnect, err = cnats.NewConnectFromConfig(natsConfig, "cluster-publish")
-	if err != nil {
-		panic(err)
-	}
-	p.subscribeConnect, err = cnats.NewConnectFromConfig(natsConfig, "cluster-subscribe")
+	p.connect, err = cnats.NewConnectFromConfig(natsConfig, "cluster")
 	if err != nil {
 		panic(err)
 	}
 
-	p.publishConnect.Connect()
-	p.subscribeConnect.Connect()
+	p.connect.Connect()
 
-	if err = p.publishConnect.SubscribeReply(p.replySubject); err != nil {
+	if err = p.connect.SubscribeReply(p.replySubject); err != nil {
 		panic(err)
 	}
 }
@@ -138,7 +129,7 @@ func (p *Component) localProcess() {
 		p.App().ActorSystem().PostLocal(msg)
 	}
 
-	err := p.subscribeConnect.Subscribe(p.localSubject, process)
+	err := p.connect.Subscribe(p.localSubject, process)
 	if err != nil {
 		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.localSubject,
@@ -167,7 +158,7 @@ func (p *Component) remoteProcess() {
 		p.App().ActorSystem().PostRemote(msg)
 	}
 
-	err := p.subscribeConnect.Subscribe(p.remoteSubject, process)
+	err := p.connect.Subscribe(p.remoteSubject, process)
 	if err != nil {
 		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.remoteSubject,
@@ -191,7 +182,7 @@ func (p *Component) remoteTypeProcess() {
 		p.App().ActorSystem().PostRemote(msg)
 	}
 
-	err := p.subscribeConnect.Subscribe(p.remoteNodeTypeSubject, process)
+	err := p.connect.Subscribe(p.remoteNodeTypeSubject, process)
 	if err != nil {
 		clog.Errorf("Create subscribe fail. [subject = %s, err = %v]",
 			p.remoteSubject,
@@ -227,7 +218,7 @@ func (p *Component) PublishLocal(nodeID string, msg *cfacade.Message) error {
 		return cerror.NewClusterMarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
-	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+	if err = p.connect.Publish(subject, bytes); err != nil {
 		return cerror.NewClusterPublishError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
@@ -248,7 +239,7 @@ func (p *Component) PublishRemote(nodeID string, msg *cfacade.Message) error {
 		return cerror.NewClusterMarshalError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
-	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+	if err = p.connect.Publish(subject, bytes); err != nil {
 		return cerror.NewClusterPublishError(nodeID, nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
@@ -271,7 +262,7 @@ func (p *Component) PublishRemoteType(nodeType string, msg *cfacade.Message) err
 		return cerror.NewClusterMarshalError("", nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
-	if err = p.publishConnect.Publish(subject, bytes); err != nil {
+	if err = p.connect.Publish(subject, bytes); err != nil {
 		return cerror.NewClusterPublishError("", nodeType, subject, msg.Source, msg.Target, msg.FuncName, err)
 	}
 
@@ -311,22 +302,22 @@ func (p *Component) RequestRemote(nodeID string, msg *cfacade.Message, timeout .
 
 func (p *Component) RequestSync(subject string, data []byte, timeout ...time.Duration) ([]byte, error) {
 	reqID := cnats.NewStringReqID()
-	return p.publishConnect.RequestSync(reqID, subject, data, timeout...)
+	return p.connect.RequestSync(reqID, subject, data, timeout...)
 }
 
-// RequestReply publishes a reqID-carrying message to a raw subject via the publish connect.
+// RequestReply publishes a reqID-carrying message to a raw subject via the cluster connect.
 func (p *Component) RequestReply(reqID, replySubject string, data []byte) error {
-	return p.publishConnect.RequestReply(reqID, replySubject, data)
+	return p.connect.RequestReply(reqID, replySubject, data)
 }
 
-// RawPublish publishes data to a raw subject via the publish connect.
+// RawPublish publishes data to a raw subject via the cluster connect.
 func (p *Component) RawPublish(subject string, data []byte) error {
-	return p.publishConnect.Publish(subject, data)
+	return p.connect.Publish(subject, data)
 }
 
-// RawRequest sends a request to a raw subject via the publish connect.
+// RawRequest sends a request to a raw subject via the cluster connect.
 func (p *Component) RawRequest(subject string, data []byte, timeout ...time.Duration) ([]byte, error) {
-	return p.publishConnect.Request(subject, data, timeout...)
+	return p.connect.Request(subject, data, timeout...)
 }
 
 func (p *natsSubjects) GetLocalSubject(prefix, nodeType, nodeID string) string {
