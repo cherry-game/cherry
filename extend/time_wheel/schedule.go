@@ -10,6 +10,10 @@ type Scheduler interface {
 	// It will return a zero time if no next time is scheduled.
 	//
 	// Times use the local clock (AddScheduleTimer seeds with time.Now()).
+	//
+	// Next runs on the time wheel driver goroutine for schedule-driven timers;
+	// direct TimeWheel callers must make the implementation goroutine-safe and
+	// non-blocking (the actor layer runs it on the owning Actor goroutine).
 	Next(time.Time) time.Time
 }
 

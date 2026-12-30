@@ -23,6 +23,11 @@
 //     interrupted). A remove command is still queued to reclaim the node.
 //   - timerNode / nodeMap / wheel slots are owned by the driver goroutine and are
 //     only touched there (the atomic running flag is also written by Stop).
+//   - Callers using TimeWheel directly are responsible for all concurrency safety:
+//     timer callbacks, SetNext's next-delay callback and Scheduler.Next run on the
+//     driver goroutine, so they must be lightweight, non-blocking and must not
+//     access state concurrently owned by another goroutine. The actor layer hides
+//     this low-level handle and runs user callbacks on the owning Actor goroutine.
 //
 // Cascade (bitwise, branch-free):
 //

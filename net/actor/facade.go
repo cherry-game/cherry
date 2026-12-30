@@ -32,6 +32,9 @@ type (
 )
 
 type (
+	// ITimer and ITimerHandle are owned by the Actor: all methods must be
+	// called from the owning Actor's goroutine. Business callbacks, SetNext's
+	// callback and ITimerSchedule.Next also execute on that goroutine.
 	ITimer interface {
 		New(d time.Duration, fn func()) ITimerHandle                   // create a recurring timer without starting it; call Start() to start it
 		NewOnce(d time.Duration, fn func()) ITimerHandle               // create a one-shot timer without starting it; call Start() to start it
@@ -39,7 +42,7 @@ type (
 		AddOnce(d time.Duration, fn func()) ITimerHandle               // add a one-shot timer and start it
 		AddFixedHour(hour, minute, second int, fn func()) ITimerHandle // add daily timer at fixed hour:minute:second
 		AddFixedMinute(minute, second int, fn func()) ITimerHandle     // add hourly timer at fixed minute:second
-		AddSchedule(s ITimerSchedule, f func()) ITimerHandle           // add timer with custom schedule
+		AddSchedule(s ITimerSchedule, f func()) ITimerHandle           // add timer with custom schedule; returns nil when Next reports no next time; the next fire is computed after each callback (missed ticks are not replayed)
 		Remove(id uint64)                                              // remove timer
 		RemoveAll()                                                    // remove all timers
 	}
@@ -50,7 +53,7 @@ type (
 		Stop()                           // stop the timer (immediate: no new callback starts after it returns)
 		IsOnce() bool                    // one-shot vs recurring
 		IsRunning() bool                 // whether the timer is currently active
-		SetNext(fn func() time.Duration) // set/replace the next-delay callback (recurring: per fire, one-shot: single fire); returns <=0 stops
+		SetNext(fn func() time.Duration) // set/replace the next-delay callback on the actor goroutine; returns <=0 stops; ignored for schedule-driven timers
 	}
 
 	ITimerSchedule interface {
